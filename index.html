@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>LayoutMap: plan any event in 2D and 3D</title>
+  <meta name="description" content="Plan weddings, conferences, galas, expos and parties. Drag furniture onto a floor plan, check aisles and capacity, then see it in 3D. Runs entirely in your browser." />
+  <meta name="theme-color" content="#f4f1ec" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e8553d'/%3E%3Ccircle cx='12' cy='12' r='4' fill='white'/%3E%3Crect x='17' y='17' width='8' height='8' rx='1.5' fill='white'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" title="LayoutMap">
+      <span class="logo"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="currentColor"/><circle cx="12" cy="12" r="4" fill="#fff"/><rect x="17" y="17" width="8" height="8" rx="1.5" fill="#fff"/></svg></span>
+      <span class="brand-name">LayoutMap</span>
+    </div>
+    <input id="docName" class="doc-name" aria-label="Layout name" spellcheck="false" />
+    <span id="saveState" class="save-state" aria-live="polite">Saved</span>
+    <div class="spacer"></div>
+    <div class="seg" role="tablist" aria-label="View">
+      <button id="v2d" class="on" role="tab" aria-selected="true" title="2D plan (2)">2D plan</button>
+      <button id="v3d" role="tab" aria-selected="false" title="3D view (3)">3D view</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="tb-group">
+      <button id="undoBtn" class="icon-btn" title="Undo (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+      <button id="redoBtn" class="icon-btn" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+    </div>
+    <button id="newBtn" class="btn ghost">Layouts</button>
+    <button id="shareBtn" class="btn ghost">Share</button>
+    <button id="exportBtn" class="btn primary">Export</button>
+    <button id="moreBtn" class="icon-btn only-mobile" aria-label="More"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
+    <button id="helpBtn" class="icon-btn" title="Keyboard shortcuts (?)" aria-label="Help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></svg></button>
+  </header>
+
+  <main class="app">
+    <aside class="panel lib" id="lib" aria-label="Add items">
+      <div class="panel-head">
+        <h2>Add</h2>
+        <button class="icon-btn only-mobile" data-close="lib" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="libSearch" placeholder="Search tables, stage, bar…" aria-label="Search items" /></div>
+      <div id="libList" class="lib-list"></div>
+      <p class="lib-hint">Click to add · or drag onto the plan</p>
+    </aside>
+
+    <section class="stage" id="stage">
+      <canvas id="plan" tabindex="0" aria-label="Floor plan. Press Tab to step through items, arrow keys to move the selected item."></canvas>
+      <div id="sr" class="sr-only" aria-live="polite"></div>
+      <div id="gl" class="gl-host" hidden></div>
+
+      <div class="float tl" id="tools2d">
+        <div class="seg small">
+          <button data-tool="select" class="on" title="Select & move (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z"/></svg></button>
+          <button data-tool="pan" title="Pan (H or hold Space)"><svg viewBox="0 0 24 24"><path d="M8 11V5.5a1.5 1.5 0 0 1 3 0V11M11 10V4.5a1.5 1.5 0 0 1 3 0V11M14 10.5V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a6 6 0 0 1-4.8-2.4L3 14.5a1.5 1.5 0 0 1 2.3-1.9L8 15V8.5a1.5 1.5 0 0 1 3 0"/></svg></button>
+          <button data-tool="measure" title="Measure distance (M)"><svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg></button>
+        </div>
+      </div>
+
+      <div class="float tl" id="tools3d" hidden>
+        <div class="seg small">
+          <button data-cam="iso" class="on" title="Orbit: drag to rotate, right-drag to pan">Orbit</button>
+          <button data-cam="top" title="Top-down">Top</button>
+          <button data-cam="walk" title="Walk through at eye level">Walk</button>
+        </div>
+        <button id="labels3d" class="chip on" title="Show labels">Labels</button>
+      </div>
+      <div class="float tc" id="hint3d" hidden><span>💡 Double-click any table or chair to sit there and check the view</span><button aria-label="Dismiss" id="hint3dX">×</button></div>
+
+      <div class="float bl" id="zoomBar">
+        <button id="zoomOut" class="icon-btn" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <button id="zoomLabel" class="zoom-label" title="Fit to venue (Shift+1)">100%</button>
+        <button id="zoomIn" class="icon-btn" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <span class="sep"></span>
+        <button id="gridBtn" class="chip on" title="Grid (G)">Grid</button>
+        <button id="snapBtn" class="chip on" title="Snap to grid & guides (hold Alt to bypass)">Snap</button>
+      </div>
+
+      <div class="float br" id="cursorPos"></div>
+
+      <div id="walkHint" class="walk-hint" hidden>
+        <div><b>Walk mode</b> · drag to look · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows to move · double-click floor to go there</div>
+        <div class="dpad">
+          <button data-walk="left" aria-label="Turn left">◀</button>
+          <button data-walk="fwd" aria-label="Forward">▲</button>
+          <button data-walk="back" aria-label="Back">▼</button>
+          <button data-walk="right" aria-label="Turn right">▶</button>
+        </div>
+        <button id="exitWalk" class="btn small">Exit walk</button>
+      </div>
+
+      <div id="selBar" class="sel-bar" hidden></div>
+      <button id="fabAdd" class="fab only-mobile" aria-label="Add items">+</button>
+    </section>
+
+    <aside class="panel insp" id="insp" aria-label="Properties">
+      <div class="insp-tabs" role="tablist">
+        <button data-tab="design" class="on" role="tab">Design</button>
+        <button data-tab="guests" role="tab">Guests <span id="gBadge" class="badge"></span></button>
+      </div>
+      <div id="inspBody" class="insp-body"></div>
+      <div id="statsCard" class="stats"></div>
+    </aside>
+  </main>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <button class="icon-btn modal-x" data-close="modal" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+  <div id="menu" class="menu" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="ghost" class="drag-ghost" hidden></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

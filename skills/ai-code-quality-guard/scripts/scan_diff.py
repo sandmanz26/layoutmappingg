@@ -41,7 +41,7 @@ CODE_EXT_RE = re.compile(r"\.(py|[cm]?[jt]sx?|go|rs|java|kt|cs|rb|php|swift|scal
 # --- line rules: (id, severity, regex, message, scope) scope: any|test|nontest|code_nontest
 LINE_RULES = [
     ("test-skip", HIGH,
-     re.compile(r"\b(it|test|describe|context|suite)\.(skip|only|todo)\s*\(|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\("
+     re.compile(r"\b(it|test|describe|context|suite)\.(skip|only|todo)\s*\(|(?<![\w.$])(xit|xtest|xdescribe|fit|fdescribe)\s*\("
                 r"|@pytest\.mark\.(skip|skipif|xfail)\b|\bpytest\.(skip|xfail)\s*\(|@unittest\.(skip|expectedFailure)"
                 r"|\bt\.Skip(Now|f)?\s*\(|@(Disabled|Ignore)\b|#\[ignore\]|\.skip\s*\(|--passWithNoTests"),
      "Test skipped/focused/xfail added - this hides failures instead of fixing them", "any"),

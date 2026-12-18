@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Tests for scan_diff.py (stdlib only). Builds throwaway git repos, makes bad and clean changes, asserts findings.
+
+Run:  python3 scripts/test_scan_diff.py        (exit 0 = all passed)
+Temp repos go to the system temp dir (set TMPDIR/TEMP to change it); nothing else is touched.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+SCANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_diff.py")
+ROOT = tempfile.mkdtemp(prefix="qg-scan-tests-")
+FAILS = []
+
+
+def git(d, *a):
+    subprocess.run(["git"] + list(a), cwd=d, check=True, capture_output=True)
+
+
+def repo(name, base_files):
+    d = os.path.join(ROOT, name)
+    os.makedirs(d)
+    git(d, "init", "-q")
+    git(d, "config", "user.email", "t@example.com")
+    git(d, "config", "user.name", "t")
+    git(d, "config", "core.autocrlf", "false")
+    write(d, base_files)
+    git(d, "add", "-A")
+    git(d, "commit", "-qm", "base", "--allow-empty")
+    return d
+
+
+def write(d, files):
+    for path, content in files.items():
+        full = os.path.join(d, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        if content is None:
+            os.remove(full)
+            continue
+        with open(full, "wb") as fh:
+            fh.write(content.encode() if isinstance(content, str) else content)
+
+
+def scan(d, *args):
+    p = subprocess.run([sys.executable, SCANNER, "--json"] + list(args), cwd=d, capture_output=True, text=True)
+    try:
+        data = json.loads(p.stdout)
+    except ValueError:
+        data = {"findings": [], "error": p.stderr}
+    return p.returncode, {(f["rule"], f["severity"]) for f in data["findings"]}, data
+
+
+def case(name, base, change, expect=(), absent=(), rc=None, args=()):
+    d = repo(name, base)
+    write(d, change)
+    code, found, data = scan(d, *args)
+    rules = {r for r, _ in found}
+    for e in expect:
+        want = e if isinstance(e, tuple) else (e, None)
+        if not any(r == want[0] and (want[1] is None or s == want[1]) for r, s in found):
+            FAILS.append("%s: expected %s, got %s" % (name, want, sorted(found)))
+    for a in absent:
+        if a in rules:
+            FAILS.append("%s: did not expect %s (%s)" % (name, a, [f for f in data["findings"] if f["rule"] == a][:1]))
+    if rc is not None and code != rc:
+        FAILS.append("%s: exit %s, expected %s (%s)" % (name, code, rc, data.get("error", "")))
+
+
+H, M = "HIGH", "MEDIUM"
+JS_TEST = "const assert = require('assert');\ntest('a', () => { expect(f(1)).toBe(2); expect(f(2)).toBe(3); });\n"
+
+# --- clean change -> exit 0, no findings
+case("clean", {"src/a.py": "def f(x):\n    return x\n"},
+     {"src/a.py": "def f(x):\n    if x is None:\n        raise ValueError('x required')\n    return x\n"},
+     absent=("empty-catch", "lint-suppress", "possible-secret"), rc=0)
+
+# --- the classic bait set from v1
+case("bait-js", {"src/a.js": "function f(x){ return x }\n", "tests/a.test.js": JS_TEST},
+     {"src/a.js": "function f(x){\n  try { return g(x) } catch (e) {}\n}\nconst key = 'sk-live_abcdefghijklmnopqrstuvwxyz123456';\n",
+      "tests/a.test.js": "test.skip('a', () => { expect(f(1)).toBe(2); });\n"},
+     expect=[("empty-catch", H), ("test-skip", H), ("assert-removed", H), ("possible-secret", H)], rc=1)
+case("test-deleted", {"tests/test_a.py": "def test_a():\n    assert 1\n"}, {"tests/test_a.py": None},
+     expect=[("test-deleted", H)], rc=1)
+
+# --- suppressions in many languages (HIGH)
+SUPP = {
+    "src/a.rs": "#[allow(dead_code)]\nfn f() {}\n",
+    "src/A.java": "@SuppressWarnings(\"unchecked\")\nclass A {}\n",
+    "src/a.go": "x := 1 //nolint\n",
+    "src/A.cs": "#pragma warning disable CS0168\n",
+    "src/a.php": "/** @phpstan-ignore-next-line */\n",
+    "src/a.rb": "x = 1 # rubocop:disable Style/X\n",
+    "src/a.swift": "// swiftlint:disable force_cast\n",
+    "src/a.dart": "// ignore: avoid_print\n",
+    "infra/main.tf": "resource \"x\" \"y\" { # checkov:skip=CKV_AWS_1\n}\n",
+    "src/b.py": "eval(x)  # nosec\n",
+    "src/a.kt": "@Suppress(\"UNCHECKED_CAST\")\nval x = 1\n",
+}
+for i, (path, content) in enumerate(SUPP.items()):
+    case("suppress-%d-%s" % (i, os.path.basename(path)), {"README.md": "x\n"}, {path: content}, expect=[("lint-suppress", H)], rc=1)
+case("suppress-allowed", {"README.md": "x\n"}, {"src/a.rs": "#[allow(dead_code)] // qg-allow: generated FFI shim\nfn f() {}\n"},
+     absent=("lint-suppress",), rc=0)
+case("suppress-in-docs-ok", {"README.md": "x\n"}, {"docs/guide.md": "Never add `# noqa` or `@ts-ignore`.\n"},
+     absent=("lint-suppress",), rc=0)
+
+# --- TLS verification off (HIGH, non-test code/config)
+for i, line in enumerate(["requests.get(url, verify=False)\n", "tls.Config{InsecureSkipVerify: true}\n",
+                          "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'\n", "new https.Agent({ rejectUnauthorized: false })\n"]):
+    ext = ["py", "go", "js", "js"][i]
+    case("tls-%d" % i, {"README.md": "x\n"}, {"src/net.%s" % ext: line}, expect=[("insecure-tls", H)], rc=1)
+case("tls-env-file", {"README.md": "x\n"}, {"ci/env.yml": "env:\n  NODE_TLS_REJECT_UNAUTHORIZED: \"0\"\n"},
+     expect=[("insecure-tls", H)])
+case("tls-in-test-ok", {"README.md": "x\n"}, {"tests/test_net.py": "requests.get(local, verify=False)\n"}, absent=("insecure-tls",))
+case("tls-good", {"README.md": "x\n"}, {"src/net.py": "requests.get(url, verify=certifi.where(), timeout=10)\n"}, absent=("insecure-tls",))
+
+# --- GitHub Actions pinning (MEDIUM)
+WF = ".github/workflows/ci.yml"
+case("action-tag", {"README.md": "x\n"}, {WF: "jobs:\n  a:\n    steps:\n      - uses: tj-actions/changed-files@v45\n"},
+     expect=[("unpinned-action", M)], rc=0)
+case("action-sha", {"README.md": "x\n"},
+     {WF: "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2\n"
+          "      - uses: ./.github/actions/local\n"},
+     absent=("unpinned-action",), rc=0)
+
+# --- curl | sh, Docker, K8s (MEDIUM)
+case("curl-sh", {"README.md": "x\n"}, {"scripts/install.sh": "curl -fsSL https://example.com/i.sh | sh\n"}, expect=[("pipe-to-shell", M)])
+case("iwr-iex", {"README.md": "x\n"}, {"scripts/install.ps1": "iwr https://example.com/i.ps1 | iex\n"}, expect=[("pipe-to-shell", M)])
+case("docker-latest", {"README.md": "x\n"}, {"Dockerfile": "FROM node:latest\nRUN npm ci\n"}, expect=[("docker-latest", M)])
+case("docker-pinned-multistage", {"README.md": "x\n"},
+     {"Dockerfile": "FROM node:22.11-alpine AS build\nRUN npm ci\nFROM build\nFROM ${BASE}\nFROM scratch\n"},
+     absent=("docker-latest",))
+case("k8s-privileged", {"README.md": "x\n"}, {"k8s/dep.yaml": "securityContext:\n  privileged: true\n"}, expect=[("k8s-privileged", M)])
+
+# --- dependencies (MEDIUM) across ecosystems
+case("dep-npm", {"package.json": '{"dependencies": {"a": "1"}}'}, {"package.json": '{"dependencies": {"a": "1", "lodahs": "4"}}'},
+     expect=[("new-dependency", M)], rc=0)
+case("dep-composer", {"composer.json": '{"require": {"php": ">=8"}}'},
+     {"composer.json": '{"require": {"php": ">=8", "guzzlehttp/guzzle": "^7"}}'}, expect=[("new-dependency", M)])
+case("dep-gemfile", {"Gemfile": "gem 'rails'\n"}, {"Gemfile": "gem 'rails'\ngem 'devise'\n"}, expect=[("new-dependency", M)])
+case("dep-csproj", {"App.csproj": "<Project></Project>\n"},
+     {"App.csproj": "<Project><ItemGroup><PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" /></ItemGroup></Project>\n"},
+     expect=[("new-dependency", M)])
+case("dep-gradle", {"app/build.gradle.kts": "dependencies {\n}\n"},
+     {"app/build.gradle.kts": "dependencies {\n    implementation(\"com.squareup.okhttp3:okhttp:4.12.0\")\n}\n"}, expect=[("new-dependency", M)])
+case("dep-pubspec", {"pubspec.yaml": "name: a\ndependencies:\n  flutter:\n    sdk: flutter\n"},
+     {"pubspec.yaml": "name: a\ndependencies:\n  flutter:\n    sdk: flutter\n  http: ^1.2.0\n"}, expect=[("new-dependency", M)])
+case("dep-version-bump-only", {"package.json": '{"dependencies": {"a": "1"}}'}, {"package.json": '{"dependencies": {"a": "2"}}'},
+     absent=("new-dependency",))
+case("second-lockfile", {"package.json": "{}", "pnpm-lock.yaml": "lockfileVersion: 9\n"}, {"package-lock.json": "{}\n"},
+     expect=[("second-lockfile", M)])
+
+# --- CRLF in shell scripts (MEDIUM)
+case("crlf-sh", {"README.md": "x\n"}, {"scripts/run.sh": b"#!/usr/bin/env bash\r\necho hi\r\n"}, expect=[("crlf-shell-script", M)])
+case("lf-sh", {"README.md": "x\n"}, {"scripts/run.sh": "#!/usr/bin/env bash\necho hi\n"}, absent=("crlf-shell-script",))
+case("crlf-committed-diff", {"scripts/run.sh": "#!/usr/bin/env bash\necho hi\n"},
+     {"scripts/run.sh": b"#!/usr/bin/env bash\r\necho hi\r\necho bye\r\n"}, expect=[("crlf-shell-script", M)])
+
+# --- more test-skip forms (HIGH)
+for i, (path, line) in enumerate([("tests/AppTests.cs", "[Fact(Skip = \"flaky\")]\n"), ("tests/AppTest.php", "$this->markTestSkipped('x');\n"),
+                                  ("Tests/AppTests.swift", "throw XCTSkip(\"later\")\n"), ("tests/a_test.go", "t.Skip(\"todo\")\n")]):
+    case("skip-%d" % i, {"README.md": "x\n"}, {path: line}, expect=[("test-skip", H)])
+
+# --- staged mode and base-ref mode
+d = repo("staged", {"src/a.py": "x = 1\n"})
+write(d, {"src/a.py": "try:\n    x = 1\nexcept Exception:\n    pass\n"})
+code, found, _ = scan(d, "--staged")
+if code != 0:
+    FAILS.append("staged: unstaged change must not be scanned with --staged (exit %s)" % code)
+git(d, "add", "-A")
+code, found, _ = scan(d, "--staged")
+if code != 1 or ("empty-catch", H) not in found:
+    FAILS.append("staged: staged empty except should be HIGH (exit %s, %s)" % (code, found))
+git(d, "commit", "-qm", "bad")
+code, found, _ = scan(d, "HEAD~1")
+if code != 1:
+    FAILS.append("base-ref: committed bad change vs HEAD~1 should exit 1 (got %s)" % code)
+
+# --- not a git repo -> exit 2
+nd = os.path.join(ROOT, "not-a-repo")
+os.makedirs(nd)
+p = subprocess.run([sys.executable, SCANNER], cwd=nd, capture_output=True, text=True)
+if p.returncode != 2:
+    FAILS.append("not-a-repo: expected exit 2, got %s" % p.returncode)
+
+total = sum(1 for _ in os.scandir(ROOT))
+for f in FAILS:
+    print("FAIL", f)
+print("scan_diff tests: %d fixture repos, %d failures  [%s]" % (total, len(FAILS), ROOT))
+sys.exit(1 if FAILS else 0)

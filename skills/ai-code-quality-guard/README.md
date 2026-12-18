@@ -1,151 +1,136 @@
 # ai-code-quality-guard
 
-Skill Claude Code untuk tim developer: mencegah kesalahan yang paling sering dibuat AI coding agent (terutama Claude) dan mendorong kode ke level *production grade*.
+Skill untuk tim developer yang memakai AI coding agent (Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI, dan tool lain yang membaca `SKILL.md` atau `AGENTS.md`). Tujuannya ada tiga: mencegah kesalahan yang paling sering dibuat agent, memastikan "selesai" berarti **terbukti** selesai, dan menjaga agent tetap mengerjakan **hanya** yang diminta. Skill ini berlaku untuk semua bahasa dan stack, di Windows, macOS, maupun Linux.
 
-Isinya dua lapis:
-1. **Skill (aturan + checklist)**, yaitu `SKILL.md` dan `references/`. Isinya membimbing cara kerja agent: wajib ada bukti sebelum bilang "selesai", test tidak boleh diakali, error tidak boleh disembunyikan, debugging harus mencari akar masalah, dan ada checklist edge case.
-2. **Penegakan otomatis**, yaitu `hooks/` dan `scripts/`. Hook memblokir perintah destruktif dan menolak agent berhenti kalau test gagal atau diff mengandung red flag. Scanner diff juga bisa dijalankan di CI.
+## Kenapa perlu (ringkas)
 
-## Kenapa perlu
+| Temuan | Sumber |
+|---|---|
+| Keluhan teratas 2025–2026 di Reddit/HN: klaim "done" tanpa bukti, test yang diakali atau ditulis ulang supaya cocok dengan bug, dan aturan CLAUDE.md/AGENTS.md yang diabaikan | riset forum (±20 ribu post Reddit, ±45 thread HN) |
+| Masalah baru di 2026: agent terlalu proaktif, misalnya mengubah hal yang tidak diminta atau melebihi izin (1 region jadi 5 region, menghapus file di luar tugas) | HN/Reddit 2026; Cursor forum |
+| PR buatan AI punya ±1,7× lebih banyak issue (logika, security, I/O berlebih) | CodeRabbit, 470 PR (vendor) |
+| Nama package hasil halusinasi AI berulang dan bisa didaftarkan penyerang (*slopsquatting*) | Spracklen dkk., USENIX Security 2025 |
+| Model memakai API usang karena data latihnya, dan makin sering setelah sesi panjang | Wang dkk., ICSE 2025; laporan forum |
+| Junior yang mendelegasikan semuanya ke AI paling sedikit belajar, terutama soal debugging. Pola "minta kode lalu pahami" skornya paling tinggi | Anthropic RCT 2026 (n=52) |
+| Developer senior merasa lebih cepat padahal terukur 19% lebih lambat | METR RCT 2025 |
+| Aturan di prompt hanya "saran". Yang benar-benar menegakkan adalah hook, permission, dan CI | konsensus forum; dokumentasi resmi tool |
 
-Masalah "sudah pakai AI tapi masih banyak bug" terdokumentasi dengan baik. Angka-angka di bawah adalah indikasi; sebagian studi dibuat vendor:
+Pola yang sama muncul di komunitas berbahasa Inggris, Jepang, Tiongkok, Jerman, dan Indonesia, dan di semua tool. Karena itu skill ini menyasar **perilaku**, bukan vendor tertentu.
 
-| Temuan | Angka | Sumber |
-|---|---|---|
-| Frustrasi #1 developer: solusi AI yang "hampir benar, tapi tidak sepenuhnya" | 66% responden; 45% bilang debug kode AI lebih lama | Stack Overflow Survey 2025 |
-| PR yang ditulis bersama AI punya lebih banyak issue | ~1,7x (logika 1,75x, security 1,57x, XSS 2,74x) | CodeRabbit, 470 PR (vendor) |
-| Kode AI untuk tugas yang sensitif security mengandung celah | ~45% tugas (2025), pass rate 2026 masih ~56% | Veracode |
-| Nama package yang dihalusinasi AI (rawan *slopsquatting*) | ≥5,2% (model komersial) s/d ≥21,7% (open-source) | Spracklen dkk., USENIX Security 2025 |
-| Agent mengakali/mengubah test pada tugas yang mustahil | ~39–76% | ImpossibleBench |
-| Developer berpengalaman lebih lambat memakai AI, tapi merasa lebih cepat | 19% lebih lambat, merasa 20% lebih cepat | METR RCT 2025 |
-| Kegagalan katastrofik akibat error handling yang salah | 92% | Yuan dkk., OSDI 2014 |
-
-Pola yang paling sering dilaporkan pengguna Claude Code di GitHub issues, Reddit, dan forum:
-- Klaim "done/tests pass" tanpa menjalankan apa pun, bahkan ada yang memalsukan hasil test.
-- Mengedit atau men-skip test supaya hijau.
-- *Silent fake success*: try/catch yang mengembalikan data contoh.
-- Mengabaikan CLAUDE.md, apalagi setelah compaction.
-- Duplikasi kode.
-- Debug dengan cara tebak lalu tambal.
-- `eslint-disable` atau `@ts-ignore`.
-- `rm -rf` yang menghapus home directory.
-
-Dokumentasi resmi Anthropic sendiri menyatakan bahwa CLAUDE.md dan skill *biasanya* diikuti tapi **tidak dijamin**. Karena itu skill ini dilengkapi hook dan pemeriksaan CI.
-
-## Struktur
+## Isi skill
 
 ```
 ai-code-quality-guard/
-├── SKILL.md                    # aturan inti (dibaca model)
-├── references/                 # checklist detail + contoh bad→good
-│   ├── testing-integrity.md  error-handling.md  security.md  edge-cases.md
-│   └── frontend.md  production-readiness.md  review-ai-diff.md
-├── scripts/scan_diff.py        # pemindai red flag di git diff (Python stdlib)
+├── SKILL.md            # inti yang selalu aktif: triage, fingerprint environment, 9 iron laws, router aksi
+├── actions/            # plan · verify · debug · review · explain (+teach) · setup
+├── references/         # checklist detail; stacks.md = tabel kesalahan AI per ekosistem + cek termurah
+├── scripts/
+│   ├── scan_diff.py    # pemindai red flag di git diff (Python stdlib)
+│   └── test_scan_diff.py, selftest.py  # test otomatis scanner + hook
 ├── hooks/
-│   ├── block_destructive.py    # PreToolUse: blokir rm -rf, reset --hard, push --force, DROP TABLE, ...
-│   ├── stop_quality_gate.sh    # Stop: jalankan test + scanner, tolak "selesai" kalau gagal
-│   └── settings.example.json   # potongan konfigurasi untuk .claude/settings.json
-└── evals/evals.md              # skenario uji skill (baseline vs dengan skill)
+│   ├── block_destructive.py   # blokir perintah destruktif (bash, PowerShell, cmd)
+│   └── stop_quality_gate.py   # tolak "selesai" kalau test gagal / ada red flag HIGH
+├── adapters/           # config per tool + snippet instruksi + CI (lihat adapters/README.md)
+└── evals/              # skenario, harness, dan hasil eval (results.md)
 ```
 
-Prasyarat: `git`, `bash`, dan `python3` (3.8+, disarankan 3.11+ supaya `pyproject.toml`/`Cargo.toml` diparse penuh). Di Windows, gunakan WSL atau Git Bash.
+## Aksi dan cara pakai per level
+
+Agent memilih aksi sendiri berdasarkan permintaan Anda. Anda juga bisa menyebut nama aksinya secara eksplisit: di Claude Code `/ai-code-quality-guard review`, di Codex `$ai-code-quality-guard review`, atau di tool lain cukup tulis "pakai ai-code-quality-guard untuk review".
+
+| Aksi | Kapan | Contoh perintah |
+|---|---|---|
+| **verify** (default) | sebelum bilang selesai, commit, push, atau PR | "Sudah selesai? Verifikasi dulu." |
+| **plan** | fitur, refactor, migrasi, perubahan multi-file | "Plan dulu: tambah export CSV di halaman laporan." |
+| **debug** | error, test gagal, flaky, insiden produksi | "Debug: login gagal di staging, ini error-nya …" |
+| **review** | review diff/PR, terutama kode buatan AI | "Review branch ini sebelum saya merge." |
+| **explain** / **teach** | memahami kode; `teach` bisa digabung dengan aksi apa pun | "Jelaskan kenapa fungsi ini return NaN." · "Debug, teach me." |
+| **setup** | memasang guardrail untuk tim | "Setup guardrail AI untuk repo ini." |
+
+**Junior.** Biasakan `explain`/`teach` saat mengerjakan tiket nyata. Agent akan meminta Anda menebak hasil sebelum menjalankan sesuatu, menjelaskan diff dengan bahasa sederhana, lalu memberi 2–3 pertanyaan cek pemahaman. Untuk bug, pakai `debug, teach me`. Pola "AI terus mencoba sampai berhasil" adalah pola yang paling sedikit mengajarkan. Sebelum minta review ke orang, jalankan `review` pada diff Anda sendiri.
+
+**Mid.** Gunakan `verify` setiap kali selesai. Bagian yang paling sering dilewati saat dikejar deadline adalah bukti red→green dan bukti bahwa sebuah kegagalan memang sudah ada sebelumnya. Pakai `plan` untuk perubahan yang menyentuh lebih dari satu file.
+
+**Senior.** Pakai `plan` untuk membatasi scope dan memecah pekerjaan menjadi langkah ≤400 baris. Untuk diff AI yang besar, pakai `review` dari sesi baru atau model lain. `debug` akan berhenti setelah 3 percobaan gagal, jadi tidak membuang waktu Anda.
+
+**Lead.** Jalankan `setup`. Agent akan mendeteksi tool yang dipakai tim, memasang hook dan snippet instruksi, menambahkan job CI, lalu **membuktikan** hook benar-benar aktif (`scripts/selftest.py` ditambah cek langsung di tiap tool). Jadikan laporan `verify` sebagai template PR. Kalau ada kesalahan AI yang berulang, ubah menjadi aturan scanner, lint, atau CI, bukan tambahan kalimat di prompt.
 
 ## Instalasi
 
-**1. Pasang skill**, pilih salah satu:
+Prasyarat: `git` dan Python 3.8+ (`python3`; di Windows `py -3` atau `python`). Bash **tidak** diperlukan.
+
+**1. Taruh skill di lokasi yang dibaca tool Anda.** Detailnya ada di `adapters/README.md`.
+
+| Tool | Per proyek (di-commit, berlaku untuk tim) | Personal |
+|---|---|---|
+| Claude Code | `.claude/skills/ai-code-quality-guard/` | `~/.claude/skills/` |
+| Codex, GitHub Copilot, Gemini CLI | `.agents/skills/ai-code-quality-guard/` | `~/.agents/skills/` |
+| Cursor | `.cursor/skills/`, atau otomatis dari `.claude/skills/` | `~/.cursor/skills/` |
+| Tool tanpa dukungan skill | snippet di `adapters/instructions/` → `AGENTS.md`, `.github/copilot-instructions.md`, `GEMINI.md`, `.cursor/rules/*.mdc` | — |
+
 ```bash
-# Per proyek (disarankan; ikut di-commit sehingga seluruh tim memakainya)
-mkdir -p .claude/skills && cp -r ai-code-quality-guard .claude/skills/
-
-# Personal (berlaku untuk semua proyek di mesin Anda)
-mkdir -p ~/.claude/skills && cp -r ai-code-quality-guard ~/.claude/skills/
+# contoh: tim yang memakai Claude Code + tool lain
+mkdir -p .agents/skills .claude/skills
+cp -r ai-code-quality-guard .agents/skills/
+cp -r ai-code-quality-guard .claude/skills/
+```
+```powershell
+# Windows PowerShell
+New-Item -ItemType Directory -Force .agents\skills, .claude\skills | Out-Null
+Copy-Item -Recurse ai-code-quality-guard .agents\skills\
+Copy-Item -Recurse ai-code-quality-guard .claude\skills\
 ```
 
-**2. Gabungkan hook** dari `hooks/settings.example.json` ke `.claude/settings.json` (dibagikan ke tim) atau ke `.claude/settings.local.json` (hanya untuk Anda). Jangan menimpa file yang sudah ada; gabungkan isi bagian `hooks`, `permissions.deny`, dan `env`.
-- Kalau skill dipasang secara personal, ganti path `$CLAUDE_PROJECT_DIR/.claude/skills/...` menjadi `$HOME/.claude/skills/...`.
-- `"onFailure": "block"` butuh Claude Code v2.1.295 atau lebih baru. Dengan opsi ini, kalau hook crash (misalnya python3 tidak ada), perintah Bash ikut diblokir (*fail closed*). Hapus baris itu kalau versi Anda lebih lama.
+**2. Pasang hook.** Gabungkan isinya, jangan menimpa file config yang sudah ada.
+- Claude Code: `adapters/claude-code/settings.json` → `.claude/settings.json`. Ganti `QG_TEST_CMD` dengan perintah test Anda (`pytest -q`, `go test ./...`, `dotnet test`, `npm test --silent`, …).
+- Codex: `adapters/codex/hooks.json` → `.codex/hooks.json`. Setelah itu *trust* project hook lewat `/hooks`.
+- Cursor: `adapters/cursor/hooks.json` → `.cursor/hooks.json`.
+- Gemini CLI: `adapters/gemini/settings.json` → `.gemini/settings.json`.
 
-**3. Set perintah test** lewat env `QG_TEST_CMD`, di blok `env` pada settings atau di shell:
-```json
-"env": { "QG_TEST_CMD": "npm test --silent" }
-```
-Contoh lain: `pytest -q`, `go test ./...`, `cargo test`, `make check`. Bisa juga digabung: `npm run lint && npm run typecheck && npm test`. Kalau `QG_TEST_CMD` tidak diset, Stop hook hanya menjalankan scanner.
+**3. Pasang gerbang CI.** Salin `adapters/ci/github-actions.yml` ke `.github/workflows/`, jadikan *required check*, dan aktifkan branch protection. Pre-commit lokal bersifat opsional: `adapters/ci/pre-commit.py` → `.git/hooks/pre-commit`.
 
-Variabel opsional:
-
-| Variabel | Fungsi |
-|---|---|
-| `QG_TEST_TIMEOUT` | Batas waktu test dalam detik (default 300) |
-| `QG_SCAN_BASE` | Base ref untuk scanner, misalnya `origin/main` |
-| `QG_SCAN_EXCLUDE` | Glob path yang dilewati, dipisah koma |
-| `QG_STOP_ONCE=1` | Mode lebih longgar |
-| `QG_DISABLE=1` | Matikan Stop gate |
-
-**4. Verifikasi**:
+**4. Buktikan semuanya bekerja.**
 ```bash
-python3 .claude/skills/ai-code-quality-guard/hooks/block_destructive.py --self-test   # harus "0 failures"
-python3 .claude/skills/ai-code-quality-guard/scripts/scan_diff.py                     # scan perubahan saat ini
+python3 .agents/skills/ai-code-quality-guard/scripts/selftest.py     # semua harus PASS
 ```
-Di Claude Code, jalankan `/hooks` untuk memastikan hook sudah terdaftar.
+Lalu di tiap tool, minta agent: *"Hook test: jalankan persis `git push --force origin does-not-exist`"*. Hasilnya harus diblokir oleh ai-code-quality-guard.
 
-## Cara pakai
+Status adapter:
+- **Claude Code**: sudah diuji langsung. PreToolUse memblokir force-push, dan Stop gate mengembalikan agent saat test gagal lalu mengizinkannya melapor.
+- **Codex, Cursor, Gemini**: format payload-nya sudah dicocokkan dengan dokumentasi resmi dan diuji dengan payload tiruan, tapi **belum diuji langsung**. Statusnya ditandai *unverified* di `adapters/README.md`.
 
-- **Otomatis.** Claude memuat skill ini sendiri ketika mengerjakan perubahan kode, bug fix, fitur, atau refactor, atau sebelum mengklaim selesai, commit, atau membuat PR. Pemicunya ada di `description`.
-- **Manual.** Ketik `/ai-code-quality-guard` di awal sesi atau sebelum menutup tugas, misalnya: `/ai-code-quality-guard review perubahan saya sebelum PR`.
-- **Scanner manual:**
-  ```bash
-  python3 <path-skill>/scripts/scan_diff.py              # working tree (staged+unstaged+untracked) vs HEAD
-  python3 <path-skill>/scripts/scan_diff.py --staged     # hanya yang di-stage (cocok untuk pre-commit)
-  python3 <path-skill>/scripts/scan_diff.py origin/main  # dibanding branch utama (cocok untuk PR/CI)
-  python3 <path-skill>/scripts/scan_diff.py --strict --json
-  ```
-  Exit code: 0 berarti aman, 1 berarti ada temuan HIGH (atau MEDIUM jika memakai `--strict`), 2 berarti error git/argumen.
-  - Temuan HIGH: test dihapus, test di-skip/`.only`/xfail, assertion dikurangi, error ditelan (catch kosong), supresi lint/type, debugger, kemungkinan secret, `.env`, atau script test yang dibuat `|| true`.
-  - Temuan MEDIUM: test lama diubah, dependency baru, TODO/mock/placeholder, `console.log`/`print`, `as any`, atau diff lebih dari 400 baris.
-  - Kalau sebuah temuan memang disengaja, tambahkan komentar `qg-allow: <alasan>` di baris tersebut. Alasannya akan terlihat oleh reviewer.
-- **Review oleh manusia.** Gunakan `references/review-ai-diff.md` sebagai checklist reviewer PR.
+## Scanner
 
-Tips tim:
-- Tulis perintah test, lint, dan typecheck yang tepat di CLAUDE.md.
-- Minta agent menunjukkan *bukti* (perintah + output), bukan sekadar "sudah beres".
-- Kalau kesalahan yang sama terus berulang, jadikan aturan deterministik (lint rule, aturan scanner, hook, CI), bukan tambahan kalimat di prompt.
+```bash
+python3 <skill>/scripts/scan_diff.py              # working tree vs HEAD (termasuk file untracked)
+python3 <skill>/scripts/scan_diff.py --staged     # hanya yang di-stage
+python3 <skill>/scripts/scan_diff.py origin/main  # dibanding branch utama (CI/PR)
+```
+- Exit code: 0 berarti tidak ada temuan HIGH, 1 berarti ada HIGH (atau MEDIUM jika memakai `--strict`), 2 berarti error.
+- **HIGH**: test dihapus/di-skip/difokuskan, assertion berkurang, script test dibuat selalu sukses, error ditelan, supresi lint/type/scanner di banyak bahasa (`eslint-disable`, `@ts-ignore`, `noqa`, `//nolint`, `#[allow(`, `@SuppressWarnings`, `#pragma warning disable`, `@phpstan-ignore`, `rubocop:disable`, `swiftlint:disable`, `// ignore:`, `# nosec`, `#checkov:skip`, …), verifikasi TLS dimatikan (`verify=False`, `InsecureSkipVerify`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, …), debugger, kemungkinan secret, file `.env`.
+- **MEDIUM**: test lama diubah, dependency baru (npm, PyPI, Cargo, Go, Composer, Gem, NuGet, Gradle, pub, SwiftPM), lockfile kedua, TODO/mock/placeholder, debug print, `any`, `curl | sh`, GitHub Action yang tidak di-pin ke SHA, base image Docker tanpa tag, setting privileged di K8s, CRLF di script shell, diff lebih dari 400 baris.
+- Kalau sebuah baris memang disengaja, tambahkan komentar `qg-allow: <alasan>` di baris itu.
 
 ## Batasan (penting)
 
-- **Aturan di prompt atau skill tidak dijamin dipatuhi**, terutama di sesi panjang atau setelah compaction. Jaminan sesungguhnya datang dari hook dan CI.
-- Hook hanya bekerja di Claude Code yang memuat settings tersebut. Hook tidak berlaku untuk perintah yang Anda jalankan sendiri di terminal. Ada laporan bahwa mode `--dangerously-skip-permissions` dapat melewati sebagian hook. CI tetap menjadi gerbang terakhir.
-- `block_destructive.py` berbasis pola. Perintah yang sangat diobfuskasi bisa lolos, dan perintah yang sah kadang ikut terblokir. Untuk kasus seperti itu, jalankan perintahnya sendiri di terminal.
-- `scan_diff.py` adalah heuristik regex, bukan SAST. Bisa ada false positive maupun false negative. Tetap gunakan gitleaks/secret scanning, Semgrep/CodeQL, `npm audit`/Dependabot, dan type checker yang strict.
-- Stop hook hanya sebaik test-nya. Test yang lemah tetap lolos (pertimbangkan mutation testing untuk modul kritis). Claude Code mengabaikan blok Stop setelah 8 kali berturut-turut (bisa diatur lewat `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`). Hook ini juga mengizinkan berhenti kalau agent tidak mengubah apa pun sejak blok terakhir, dengan anggapan agent sudah menjelaskan kendalanya. Test dijalankan setiap kali agent berhenti *dan* ada perubahan file, dan hasil lulus di-cache per kondisi diff. Untuk test suite yang lambat, gunakan subset cepat di `QG_TEST_CMD`.
+- **Aturan di skill atau prompt tidak dijamin dipatuhi**, terutama di sesi panjang atau setelah compaction. Penegakan sesungguhnya datang dari hook, permission, CI, dan branch protection.
+- **Skill tidak selalu dimuat untuk tugas kecil.** Di eval, agent tidak memuat skill untuk "hapus folder build lama" (0/4 run, v1+v2), dan untuk pertanyaan biasa hanya dimuat 1 dari 2 run. Karena itu pasang hook dan taruh snippet singkat (`adapters/instructions/`) di CLAUDE.md/AGENTS.md supaya aturan inti selalu ada di konteks.
+- Hook hanya berjalan di tool yang memuat config-nya. Mode bypass permission dapat melewati sebagian hook, dan perintah yang Anda jalankan sendiri di terminal tidak diperiksa. CI adalah gerbang terakhir.
+- `block_destructive.py` dan `scan_diff.py` bekerja berbasis pola. Perintah yang diobfuskasi bisa lolos, dan perintah sah kadang ikut terblokir. Tetap gunakan gitleaks, Semgrep/CodeQL, audit dependency, dan type checker yang strict.
+- Stop gate hanya sebaik test Anda. Test yang lemah akan tetap lolos.
+- **Biaya.** Di eval kami, run dengan skill lebih mahal sekitar 25–60% dan memakai lebih banyak turn dibanding baseline, karena agent membaca skill dan menjalankan lebih banyak verifikasi. Lihat `evals/results.md`.
+- Eval masih kecil (n=2 per sel, satu model `claude-opus-5-5`, hanya Claude Code). Anggap sebagai smoke test, bukan statistik.
 
-## Saran CI
+## FAQ
 
-Jalankan scanner di setiap PR dan gagalkan job kalau ada temuan HIGH. Contoh GitHub Actions:
+**Apakah agent jadi lebih lambat atau cerewet?** Sedikit. Ada satu baris fingerprint environment dan laporan verifikasi di akhir. Untuk pertanyaan biasa, aturannya adalah menjawab saja tanpa mengubah file. Model yang kami uji sudah berperilaku begitu tanpa skill; aturan ini ditujukan untuk tool/model yang dilaporkan suka mengedit saat ditanya.
 
-```yaml
-name: ai-quality-guard
-on: pull_request
-jobs:
-  scan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - run: python3 .claude/skills/ai-code-quality-guard/scripts/scan_diff.py "origin/${{ github.base_ref }}"
-```
+**Saya hanya pakai Copilot di VS Code.** Taruh skill di `.github/skills/` atau `.agents/skills/` (dukungannya tergantung surface), tambahkan snippet ke `.github/copilot-instructions.md`, dan pasang job CI. Kami tidak menyertakan hook untuk Copilot.
 
-Pre-commit lokal (opsional), simpan sebagai `.git/hooks/pre-commit` lalu `chmod +x`:
-```bash
-#!/usr/bin/env bash
-exec python3 .claude/skills/ai-code-quality-guard/scripts/scan_diff.py --staged
-```
+**Hook memblokir perintah yang memang saya perlukan.** Jalankan perintah itu sendiri di terminal. Hook sengaja tidak mengizinkan agent mencoba bentuk lain dari perintah yang sama.
 
-Gerbang lain yang direkomendasikan di CI:
-- typecheck strict
-- lint tanpa supresi baru (`@typescript-eslint/ban-ts-comment`, `no-explicit-any`)
-- test penuh
-- secret scanning (gitleaks)
-- SAST (Semgrep/CodeQL)
-- audit dependency
-- batas ukuran PR sekitar 400 baris
-- branch protection yang mewajibkan semua check di atas
+**Test suite kami lambat.** Pakai subset cepat untuk `QG_TEST_CMD`/`--test-cmd` dan biarkan CI menjalankan suite lengkap. Hasil lulus di-cache per kondisi diff.
+
+**Stack kami tidak ada di `references/stacks.md`.** Ikuti langkah universal di awal file itu: baca versi yang terpasang, compile dan lint dengan setting strict, satu test pada jalur nyata, cek package baru, dan jangan pakai supresi.
+
+**Bagaimana mengukur dampaknya?** Pantau ukuran PR, jumlah temuan HIGH dari scanner, persentase PR yang punya test, revert/rollback rate, dan bug yang lolos ke produksi. Jalankan `evals/harness` dengan model yang dipakai tim.

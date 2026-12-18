@@ -49,6 +49,16 @@ it('rejects on 500', async () => {
 });
 ```
 
+## Tests that encode the bug (the 2026 failure shape)
+Forum reports in 2026 shifted from "it lied that tests pass" to "the tests pass, but the agent wrote them from the same
+context as the code, so they assert the bug". Counter-measures that practitioners report working:
+- Write the test from the **spec and the function signature**, before (or without) reading the implementation -
+  ideally in a fresh session or by a different model.
+- Prove the test bites: break the code on purpose (or revert the fix) and watch it fail.
+- Ask "which edge cases are NOT covered?" and add the important ones.
+- For critical modules, run mutation testing (Stryker, mutmut, PIT, cargo-mutants) occasionally; surviving mutants = weak tests.
+- Property-based tests help but can also be "gamed" (the agent edits the property). Treat edits to them like edits to expected values.
+
 ## Red -> green proof (paste in the report)
 ```
 $ git stash push src/fix.js && npm test -- user.test.js   # fails: Expected 404 handling
@@ -57,4 +67,5 @@ $ git stash pop && npm test -- user.test.js               # passes: 12 passed, e
 (Or comment out the fix temporarily; never commit that.)
 
 ## Scanner coverage
-`scripts/scan_diff.py` flags: deleted test files, added skip/only/xfail, net removed assertions, modified existing tests, and `"test": "... || true"`. Review every flagged test diff by hand.
+`scripts/scan_diff.py` flags: deleted test files, added skip/only/xfail, net removed assertions, modified existing tests, and `"test": "... || true"`, plus skip forms in many languages (`[Fact(Skip=...)]`, `markTestSkipped`, `XCTSkip`, `t.Skip`,
+`#[ignore]`, `@Disabled`, `skip: true`). Review every flagged test diff by hand.

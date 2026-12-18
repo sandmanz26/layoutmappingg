@@ -5,7 +5,8 @@ Why: AI-co-authored PRs carried ~1.7x more issues than human PRs in CodeRabbit's
 ## 0. Before reading code (2 minutes)
 - [ ] Is the diff small enough to review (< ~400 changed lines)? If not, ask for a split.
 - [ ] Does the PR include evidence: exact commands run + output (tests, typecheck, lint, build), and screenshots/video for UI?
-- [ ] Run `python3 scripts/scan_diff.py origin/main` and read every HIGH/MEDIUM finding.
+- [ ] Run `python3 <skill>/scripts/scan_diff.py origin/main` and read every HIGH/MEDIUM finding.
+- [ ] Ask the agent's `review` action for a severity-ranked list (see actions/review.md) - in a fresh session.
 - [ ] Does the list of changed files match the request? Unrelated files = scope creep; ask why.
 
 ## 1. Test integrity first (highest-value check)
@@ -52,4 +53,6 @@ Why: AI-co-authored PRs carried ~1.7x more issues than human PRs in CodeRabbit's
 - When the same mistake recurs, turn it into a deterministic check (lint rule, scanner rule, hook, CI job) rather than another prose rule.
 
 ## Using an AI reviewer
-Useful as a first-pass filter, not as approval. Use a fresh context or different model than the author, give it the spec, and ask it to "report only gaps that affect correctness, security or data integrity; skip style". Expect noise; a reviewer asked to find problems always finds something.
+Useful as a first-pass filter, not as approval. Same-window review tends to rationalise the code it just wrote;
+practitioners report that "a different session is the floor; a different model family is the guard". AI review is also
+weak at noticing what the change broke elsewhere (it judges the change as written). Use a fresh context or different model than the author, give it the spec, and ask it to "report only gaps that affect correctness, security or data integrity; skip style". Expect noise; a reviewer asked to find problems always finds something.

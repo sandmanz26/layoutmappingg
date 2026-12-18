@@ -5,8 +5,6 @@
   },
   "permissions": {
     "deny": [
-      "Bash(rm -rf /)",
-      "Bash(rm -rf ~*)",
       "Bash(git push --force *)",
       "Bash(git push -f *)",
       "Bash(git reset --hard *)",
@@ -17,11 +15,11 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/block_destructive.py\"",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/block_destructive.py\" --tool claude",
             "timeout": 10,
             "onFailure": "block"
           }
@@ -33,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/stop_quality_gate.sh\"",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/stop_quality_gate.py\" --tool claude",
             "timeout": 600
           }
         ]

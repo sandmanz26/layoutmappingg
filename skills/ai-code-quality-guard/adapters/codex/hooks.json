@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/.agents/skills/ai-code-quality-guard/hooks/block_destructive.py\" --tool codex",
+            "commandWindows": "py -3 .agents\\skills\\ai-code-quality-guard\\hooks\\block_destructive.py --tool codex",
+            "timeout": 30,
+            "statusMessage": "ai-code-quality-guard: checking shell command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/.agents/skills/ai-code-quality-guard/hooks/stop_quality_gate.py\" --tool codex --test-cmd \"npm test --silent\"",
+            "commandWindows": "py -3 .agents\\skills\\ai-code-quality-guard\\hooks\\stop_quality_gate.py --tool codex --test-cmd \"npm test --silent\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

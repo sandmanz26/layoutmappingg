@@ -11,6 +11,13 @@ Options:
   --max-lines N     "large diff" threshold (default 400)
   --exclude GLOB    skip paths matching GLOB (repeatable)
 
+Checks (HIGH blocks, MEDIUM needs a human look): deleted/skipped/focused tests, removed assertions, neutered
+test scripts, swallowed errors, lint/type/security-scanner suppressions (many languages), TLS verification off,
+debugger statements, possible secrets, .env files; MEDIUM: modified tests, new dependencies (npm, PyPI, Cargo,
+Go, Composer, Gem, NuGet, Gradle, pub, SwiftPM), second lockfile, TODO/mock/placeholder, debug prints, `any`,
+curl|sh, GitHub Actions not pinned to a SHA, unpinned Docker base image, privileged K8s settings,
+CRLF in shell scripts, diffs over --max-lines.
+
 Exit codes: 0 = no HIGH findings, 1 = HIGH findings (or MEDIUM with --strict), 2 = usage/git error.
 Suppress one line on purpose by adding a comment containing `qg-allow: <reason>` to it.
 """
@@ -35,15 +42,23 @@ SKIP_PATH_RE = re.compile(
     r"|\.min\.(js|css)$|\.map$|(^|/)(dist|build|vendor|node_modules)/|\.snap$",
     re.I,
 )
-CONFIG_EXT_RE = re.compile(r"\.(json|ya?ml|toml|cfg|ini|conf)$|(^|/)(Makefile|justfile|Taskfile)$", re.I)
-CODE_EXT_RE = re.compile(r"\.(py|[cm]?[jt]sx?|go|rs|java|kt|cs|rb|php|swift|scala|vue|svelte|c|cc|cpp|h|hpp|sh)$", re.I)
+CONFIG_EXT_RE = re.compile(r"\.(json|ya?ml|toml|cfg|ini|conf|properties|xml|csproj|gradle|kts|tf|hcl)$"
+                           r"|(^|/)(Makefile|justfile|Taskfile|Dockerfile[^/]*|[^/]*\.Dockerfile)$", re.I)
+CODE_EXT_RE = re.compile(r"\.(py|pyi|[cm]?[jt]sx?|go|rs|java|kt|kts|groovy|cs|fs|vb|rb|php|swift|m|mm|scala|vue|svelte|dart"
+                         r"|c|cc|cxx|cpp|h|hh|hpp|sh|bash|zsh|ps1|psm1|bat|cmd|lua|ex|exs|sql|tf|hcl)$", re.I)
+DOC_EXT_RE = re.compile(r"\.(md|mdx|markdown|rst|txt|adoc|org|html?)$", re.I)
+WORKFLOW_RE = re.compile(r"(^|/)\.github/(workflows/[^/]+|actions/.+/action)\.ya?ml$|(^|/)action\.ya?ml$", re.I)
+DOCKERFILE_RE = re.compile(r"(^|/)(Dockerfile[^/]*|[^/]*\.Dockerfile|Containerfile)$", re.I)
+SHELL_FILE_RE = re.compile(r"\.(sh|bash|zsh)$", re.I)
 
 # --- line rules: (id, severity, regex, message, scope) scope: any|test|nontest|code_nontest
 LINE_RULES = [
     ("test-skip", HIGH,
      re.compile(r"\b(it|test|describe|context|suite)\.(skip|only|todo)\s*\(|(?<![\w.$])(xit|xtest|xdescribe|fit|fdescribe)\s*\("
                 r"|@pytest\.mark\.(skip|skipif|xfail)\b|\bpytest\.(skip|xfail)\s*\(|@unittest\.(skip|expectedFailure)"
-                r"|\bt\.Skip(Now|f)?\s*\(|@(Disabled|Ignore)\b|#\[ignore\]|\.skip\s*\(|--passWithNoTests"),
+                r"|\bt\.Skip(Now|f)?\s*\(|@(Disabled|Ignore)\b|#\[ignore\]|\.skip\s*\(|--passWithNoTests"
+                r"|\[(Fact|Theory)\s*\(\s*Skip\s*=|\[Ignore(\(|\])|markTestSkipped\s*\(|\bXCTSkip\w*\s*\(|\bskip:\s*(true|['\"])"
+                r"|\bpending\s*\(|@Ignore\(|GTEST_SKIP\(\)|\bDISABLED_\w+"),
      "Test skipped/focused/xfail added - this hides failures instead of fixing them", "any"),
     ("test-cmd-neutered", HIGH,
      re.compile(r"\"(test|check|lint|typecheck)[^\"]*\"\s*:\s*\"[^\"]*(\|\|\s*true|\bexit 0\b|echo\b)"),
@@ -55,9 +70,35 @@ LINE_RULES = [
     ("bare-except", MEDIUM, re.compile(r"^\s*except\s*:\s*(#.*)?$"),
      "Bare `except:` also catches KeyboardInterrupt/SystemExit - catch specific exceptions", "code_nontest"),
     ("lint-suppress", HIGH,
-     re.compile(r"eslint-disable|@ts-ignore|@ts-nocheck|#\s*type:\s*ignore|#\s*noqa|#\s*pylint:\s*disable"
-                r"|@SuppressWarnings|//\s*nolint|#!?\[allow\(|biome-ignore|prettier-ignore|NOSONAR|#\s*pragma:\s*no\s*cover"),
-     "Lint/type/coverage suppression added - fix the cause or justify with `qg-allow: <reason>`", "any"),
+     re.compile(r"eslint-disable|@ts-ignore|@ts-nocheck|#\s*type:\s*ignore|#\s*noqa|#\s*pylint:\s*disable|#\s*pyright:\s*ignore"
+                r"|#\s*mypy:\s*ignore-errors|@SuppressWarnings|@Suppress\(|\[SuppressMessage\(|//\s*nolint|#!?\[allow\("
+                r"|#pragma\s+warning\s+disable|#pragma\s+(clang|GCC)\s+diagnostic\s+ignored|//\s*NOLINT"
+                r"|@phpstan-ignore|@psalm-suppress|rubocop:disable|swiftlint:disable|//\s*ignore(_for_file)?:"
+                r"|#\s*nosec\b|//\s*#nosec|#\s*checkov:skip|tfsec:ignore|trivy:ignore|#\s*hadolint\s+ignore"
+                r"|#\s*shellcheck\s+disable|biome-ignore|prettier-ignore|NOSONAR|#\s*pragma:\s*no\s*cover|istanbul\s+ignore|c8\s+ignore"),
+     "Lint/type/security-scanner suppression added - fix the cause or justify with `qg-allow: <reason>`", "any"),
+    ("insecure-tls", HIGH,
+     re.compile(r"\bverify\s*=\s*False\b|InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED[\"']?\s*[:=]\s*[\"']?0"
+                r"|rejectUnauthorized\s*:\s*false|strict-ssl\s*[= ]\s*false|--trusted-host\b|sslVerify\s*[= ]\s*false"
+                r"|http\.sslVerify\s+false|CURLOPT_SSL_VERIFY(PEER|HOST)\s*,\s*(false|0)\b|ServerCertificateValidationCallback\s*=.*=>\s*true"
+                r"|check_hostname\s*=\s*False|CERT_NONE\b|--no-check-certificate\b|(?<![\w-])curl\b[^|\n]*\s(-k|--insecure)\b"
+                r"|SkipCertificateCheck|InsecureRequestWarning", re.I),
+     "TLS/certificate verification disabled - fix the CA bundle/proxy config instead (NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, ...)",
+     "nontest_nodoc"),
+    ("pipe-to-shell", MEDIUM,
+     re.compile(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\b(iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|\n]*\|\s*iex\b"
+                r"|\biex\s*\(\s*(New-Object\s+Net\.WebClient|iwr|irm)", re.I),
+     "Remote script piped straight into a shell - pin a version and verify a checksum, or use the package manager", "nodoc"),
+    ("unpinned-action", MEDIUM,
+     re.compile(r"^\s*-?\s*uses:\s*['\"]?(?!\./|docker://)[\w.-]+/[\w./-]+@(?![0-9a-f]{40}\b)[^\s'\"#]+"),
+     "GitHub Action pinned to a tag/branch, not a commit SHA - tags can be moved (tj-actions 2025); pin `@<sha> # vX`",
+     "workflow"),
+    ("docker-latest", MEDIUM,
+     re.compile(r"^\s*FROM\s+(--platform=\S+\s+)?(?!scratch\b)[^\s:@]+(:latest)?(\s+AS\s+\S+)?\s*$", re.I),
+     "Base image without a pinned tag/digest (or :latest) - builds are not reproducible", "dockerfile"),
+    ("k8s-privileged", MEDIUM,
+     re.compile(r"^\s*(privileged|allowPrivilegeEscalation|hostNetwork|hostPID)\s*:\s*true\b|runAsUser\s*:\s*0\b"),
+     "Privileged/root container setting - needs an explicit reason", "yaml"),
     ("ts-any", MEDIUM, re.compile(r"\bas\s+any\b|:\s*any\b(?!\w)|<any>|@ts-expect-error"),
      "`any`/ts-expect-error weakens type checking", "code_nontest"),
     ("debugger", HIGH, re.compile(r"^\s*debugger\s*;?\s*$|\bbreakpoint\(\)|\bpdb\.set_trace\(|\bbinding\.pry\b|\bdbg!\("),
@@ -91,10 +132,11 @@ ASSERT_RE = re.compile(r"\bassert\w*\b|\bexpect\s*\(|\.should\b|\bt\.(Error|Fata
 
 
 def git(args, check=True):
-    p = subprocess.run(["git"] + args, capture_output=True, text=True, errors="replace")
+    # bytes, decoded by hand: text mode would turn CRLF into LF and hide CRLF line endings
+    p = subprocess.run(["git"] + args, capture_output=True)
     if check and p.returncode != 0:
-        raise RuntimeError("git %s failed: %s" % (" ".join(args), p.stderr.strip()))
-    return p.stdout
+        raise RuntimeError("git %s failed: %s" % (" ".join(args), p.stderr.decode("utf-8", "replace").strip()))
+    return p.stdout.decode("utf-8", "replace")
 
 
 def has_head():
@@ -116,11 +158,14 @@ def add(findings, sev, rule, path, line, msg, snippet=""):
 def parse_diff(text):
     """Yield file records: {path, old_path, status, added:[(ln,text)], removed:[(ln,text)]}."""
     files, cur, new_ln, old_ln = [], None, 0, 0
-    for raw in text.splitlines():
+    for raw in text.split("\n"):
+        cr = raw.endswith("\r")
+        if cr:
+            raw = raw[:-1]
         if raw.startswith("diff --git "):
             m = re.match(r"diff --git a/(.*) b/(.*)$", raw)
             cur = {"path": m.group(2) if m else raw, "old_path": m.group(1) if m else raw,
-                   "status": "M", "added": [], "removed": [], "binary": False}
+                   "status": "M", "added": [], "removed": [], "binary": False, "crlf": []}
             files.append(cur)
         elif cur is None:
             continue
@@ -138,6 +183,8 @@ def parse_diff(text):
         elif raw.startswith("+++") or raw.startswith("---"):
             continue
         elif raw.startswith("+"):
+            if cr:
+                cur["crlf"].append(new_ln)
             cur["added"].append((new_ln, raw[1:]))
             new_ln += 1
         elif raw.startswith("-"):
@@ -156,11 +203,15 @@ def untracked_files():
         try:
             if os.path.getsize(path) > 1_000_000:
                 continue
-            with open(path, encoding="utf-8") as fh:
-                lines = fh.read().splitlines()
+            with open(path, encoding="utf-8", newline="") as fh:
+                raw_lines = fh.read().split("\n")
         except (UnicodeDecodeError, OSError):
             continue
-        recs.append({"path": path, "old_path": path, "status": "A", "binary": False,
+        if raw_lines and raw_lines[-1] == "":
+            raw_lines.pop()
+        crlf = [i + 1 for i, l in enumerate(raw_lines) if l.endswith("\r")]
+        lines = [l[:-1] if l.endswith("\r") else l for l in raw_lines]
+        recs.append({"path": path, "old_path": path, "status": "A", "binary": False, "crlf": crlf,
                      "added": [(i + 1, l) for i, l in enumerate(lines)], "removed": []})
     return recs
 
@@ -191,6 +242,8 @@ def dep_names(path, text):
         for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
             deps |= set((data.get(key) or {}).keys())
         return deps
+    if name == "libs.versions.toml":
+        return set(re.findall(r"(?:module|group)\s*=\s*\"([^\"]+)\"", text))
     if name.endswith(".toml"):
         try:
             import tomllib  # py3.11+
@@ -229,10 +282,43 @@ def dep_names(path, text):
             if m:
                 deps.add(m.group(1))
         return deps
+    if name == "composer.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return deps
+        for key in ("require", "require-dev"):
+            deps |= {k for k in (data.get(key) or {}) if "/" in k}
+        return deps
+    if name == "Gemfile":
+        return set(re.findall(r"^\s*gem\s+['\"]([^'\"]+)['\"]", text, re.M))
+    if name.endswith((".csproj", ".fsproj", ".vbproj")) or name in ("Directory.Packages.props", "packages.config"):
+        pairs = re.findall(r"<Package(?:Reference|Version)\s+(?:Include|Update)=\"([^\"]+)\"|<package\s+id=\"([^\"]+)\"", text)
+        return {a or b for a, b in pairs}
+    if name.endswith((".gradle", ".gradle.kts")):
+        return set(re.findall(r"^\s*\w*(?:[Ii]mplementation|[Aa]pi|[Cc]ompileOnly|[Rr]untimeOnly|kapt|ksp)\s*\(?\s*['\"]([\w.\-]+:[\w.\-]+)", text, re.M))
+    if name == "pubspec.yaml":
+        out, section = set(), False
+        for l in text.splitlines():
+            if re.match(r"^(dependencies|dev_dependencies):\s*$", l):
+                section = True
+                continue
+            if re.match(r"^\S", l):
+                section = False
+            m = re.match(r"^  ([a-z_][a-z0-9_]*)\s*:", l)
+            if section and m and m.group(1) not in ("flutter", "sdk"):
+                out.add(m.group(1))
+        return out
+    if name == "Package.swift":
+        return set(re.findall(r"\.package\s*\(\s*(?:name:\s*\"[^\"]*\"\s*,\s*)?url:\s*\"([^\"]+)\"", text))
     return deps
 
 
-DEP_FILE_RE = re.compile(r"(^|/)(package\.json|pyproject\.toml|Cargo\.toml|go\.mod|requirements[^/]*\.(txt|in))$")
+DEP_FILE_RE = re.compile(r"(^|/)(package\.json|pyproject\.toml|Cargo\.toml|go\.mod|requirements[^/]*\.(txt|in)|composer\.json|Gemfile"
+                         r"|[^/]+\.(csproj|fsproj|vbproj)|Directory\.Packages\.props|packages\.config|[^/]+\.gradle(\.kts)?"
+                         r"|libs\.versions\.toml|pubspec\.yaml|Package\.swift)$")
+JS_LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "npm-shrinkwrap.json")
+PY_LOCKS = ("poetry.lock", "uv.lock", "Pipfile.lock", "pdm.lock")
 
 
 def scan(files, old_spec, new_spec, max_lines):
@@ -256,6 +342,15 @@ def scan(files, old_spec, new_spec, max_lines):
                 ln, txt = rem[0]
                 add(findings, HIGH, "assert-removed", path, ln,
                     "Net %d assertion(s) removed from tests" % (len(rem) - len(add_)), txt)
+        base_name = os.path.basename(path)
+        if f["status"] == "A" and base_name in JS_LOCKS + PY_LOCKS:
+            group = JS_LOCKS if base_name in JS_LOCKS else PY_LOCKS
+            folder = os.path.dirname(path)
+            others = [g for g in group if g != base_name and os.path.exists(os.path.join(folder, g))]
+            if others:
+                add(findings, MEDIUM, "second-lockfile", path, 0,
+                    "New %s next to existing %s - wrong package manager used? Use the one the repo already uses"
+                    % (base_name, ", ".join(others)))
         if DEP_FILE_RE.search(path) and f["status"] != "D":
             old_text = "" if (old_spec[0] == "none" or f["status"] == "A") else read_version(old_spec, f["old_path"])
             new_deps = dep_names(path, read_version(new_spec, path)) - dep_names(path, old_text)
@@ -267,24 +362,45 @@ def scan(files, old_spec, new_spec, max_lines):
         if SKIP_PATH_RE.search(path):
             continue
         is_code = bool(CODE_EXT_RE.search(path))
+        doc = bool(DOC_EXT_RE.search(path))
+        stages = {m.lower() for _, t in f["added"] for m in re.findall(r"^\s*FROM\s+\S+.*\s+AS\s+(\S+)", t, re.I)}
+        if SHELL_FILE_RE.search(path) and f.get("crlf"):
+            add(findings, MEDIUM, "crlf-shell-script", path, f["crlf"][0],
+                "CRLF line endings in a shell script - fails with '/bin/bash^M: bad interpreter'; add `*.sh text eol=lf` to .gitattributes")
         for ln, text in f["added"]:
             if "qg-allow" in text:
                 continue
             for rid, sev, rx, msg, scope in LINE_RULES:
                 if scope == "test" and not test:
                     continue
+                if scope == "nontest_nodoc" and (test or doc):
+                    continue
+                if scope == "nodoc" and doc:
+                    continue
+                if scope == "workflow" and not WORKFLOW_RE.search(path):
+                    continue
+                if scope == "dockerfile" and not DOCKERFILE_RE.search(path):
+                    continue
+                if scope == "yaml" and not re.search(r"\.ya?ml$", path, re.I):
+                    continue
                 if scope == "nontest" and test:
                     continue
                 if scope == "code_nontest" and (test or not is_code):
                     continue
-                if rid in ("lint-suppress", "debugger") and not is_code:
+                if rid == "debugger" and not is_code:
                     continue
+                if rid == "lint-suppress" and not (is_code or CONFIG_EXT_RE.search(path)):
+                    continue  # docs may quote suppressions
                 if rid == "test-skip" and not (is_code or CONFIG_EXT_RE.search(path)):
                     continue  # docs may mention `.skip` legitimately
                 if rid == "debug-print" and "file=sys.std" in text:
                     continue
                 if rid == "test-cmd-neutered" and os.path.basename(path) != "package.json":
                     continue
+                if rid == "docker-latest":
+                    m = re.match(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", text, re.I)
+                    if not m or "$" in m.group(1) or m.group(1).lower() in stages:
+                        continue
                 if rx.search(text):
                     add(findings, sev, rid, path, ln, msg, text)
             for rx in SECRET_RULES:

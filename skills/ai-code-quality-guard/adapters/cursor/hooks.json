@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "python3 .agents/skills/ai-code-quality-guard/hooks/block_destructive.py --tool cursor",
+        "failClosed": true
+      }
+    ],
+    "stop": [
+      {
+        "command": "python3 .agents/skills/ai-code-quality-guard/hooks/stop_quality_gate.py --tool cursor --test-cmd \"npm test --silent\"",
+        "loop_limit": 3
+      }
+    ]
+  }
+}

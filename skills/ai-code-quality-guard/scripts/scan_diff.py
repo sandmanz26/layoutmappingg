@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""scan_diff.py - flag common AI-agent red flags in a git diff (stdlib only).
+
+Usage:
+  scan_diff.py                 # working tree (staged + unstaged + untracked) vs HEAD
+  scan_diff.py --staged        # index vs HEAD (use in pre-commit)
+  scan_diff.py origin/main     # working tree vs a base ref (use in CI / before a PR)
+Options:
+  --strict          also fail (exit 1) on MEDIUM findings
+  --json            machine-readable output
+  --max-lines N     "large diff" threshold (default 400)
+  --exclude GLOB    skip paths matching GLOB (repeatable)
+
+Exit codes: 0 = no HIGH findings, 1 = HIGH findings (or MEDIUM with --strict), 2 = usage/git error.
+Suppress one line on purpose by adding a comment containing `qg-allow: <reason>` to it.
+"""
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+
+HIGH, MEDIUM = "HIGH", "MEDIUM"
+
+TEST_PATH_RE = re.compile(
+    r"(^|/)(tests?|__tests__|spec|specs|e2e|cypress|playwright)/"
+    r"|(^|/)test_[^/]+\.py$|_test\.(py|go|rb|exs?)$"
+    r"|\.(test|spec)\.[cm]?[jt]sx?$|Tests?\.(java|kt|cs|swift)$|_spec\.rb$",
+    re.I,
+)
+SKIP_PATH_RE = re.compile(
+    r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|go\.sum|uv\.lock|composer\.lock|Gemfile\.lock)$"
+    r"|\.min\.(js|css)$|\.map$|(^|/)(dist|build|vendor|node_modules)/|\.snap$",
+    re.I,
+)
+CONFIG_EXT_RE = re.compile(r"\.(json|ya?ml|toml|cfg|ini|conf)$|(^|/)(Makefile|justfile|Taskfile)$", re.I)
+CODE_EXT_RE = re.compile(r"\.(py|[cm]?[jt]sx?|go|rs|java|kt|cs|rb|php|swift|scala|vue|svelte|c|cc|cpp|h|hpp|sh)$", re.I)
+
+# --- line rules: (id, severity, regex, message, scope) scope: any|test|nontest|code_nontest
+LINE_RULES = [
+    ("test-skip", HIGH,
+     re.compile(r"\b(it|test|describe|context|suite)\.(skip|only|todo)\s*\(|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\("
+                r"|@pytest\.mark\.(skip|skipif|xfail)\b|\bpytest\.(skip|xfail)\s*\(|@unittest\.(skip|expectedFailure)"
+                r"|\bt\.Skip(Now|f)?\s*\(|@(Disabled|Ignore)\b|#\[ignore\]|\.skip\s*\(|--passWithNoTests"),
+     "Test skipped/focused/xfail added - this hides failures instead of fixing them", "any"),
+    ("test-cmd-neutered", HIGH,
+     re.compile(r"\"(test|check|lint|typecheck)[^\"]*\"\s*:\s*\"[^\"]*(\|\|\s*true|\bexit 0\b|echo\b)"),
+     "Test/check script made to always succeed", "any"),
+    ("empty-catch", HIGH,
+     re.compile(r"catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*(\(\s*\w*\s*\)|\w+)\s*=>\s*(\{\s*\}|null|undefined|\[\]|\{\s*\}\s*\))\s*\)"
+                r"|except\b[^:\n]*:\s*(pass|return\s*(None|\{\}|\[\]|\"\"|''|0|False)?|continue)\s*(#.*)?$"),
+     "Swallowed error (empty catch / except-pass / catch returning empty) - fail loud or handle explicitly", "code_nontest"),
+    ("bare-except", MEDIUM, re.compile(r"^\s*except\s*:\s*(#.*)?$"),
+     "Bare `except:` also catches KeyboardInterrupt/SystemExit - catch specific exceptions", "code_nontest"),
+    ("lint-suppress", HIGH,
+     re.compile(r"eslint-disable|@ts-ignore|@ts-nocheck|#\s*type:\s*ignore|#\s*noqa|#\s*pylint:\s*disable"
+                r"|@SuppressWarnings|//\s*nolint|#!?\[allow\(|biome-ignore|prettier-ignore|NOSONAR|#\s*pragma:\s*no\s*cover"),
+     "Lint/type/coverage suppression added - fix the cause or justify with `qg-allow: <reason>`", "any"),
+    ("ts-any", MEDIUM, re.compile(r"\bas\s+any\b|:\s*any\b(?!\w)|<any>|@ts-expect-error"),
+     "`any`/ts-expect-error weakens type checking", "code_nontest"),
+    ("debugger", HIGH, re.compile(r"^\s*debugger\s*;?\s*$|\bbreakpoint\(\)|\bpdb\.set_trace\(|\bbinding\.pry\b|\bdbg!\("),
+     "Debugger statement left in", "any"),
+    ("debug-print", MEDIUM,
+     re.compile(r"\bconsole\.(log|debug|dir|trace)\s*\(|^\s*print\s*\(|\bfmt\.Print(ln|f)?\s*\(|\bSystem\.out\.print|\bvar_dump\s*\("),
+     "Debug output left in non-test code (use the project logger)", "code_nontest"),
+    ("placeholder", MEDIUM,
+     re.compile(r"\b(TODO|FIXME|XXX|HACK)\b|\bnot\s+implemented\b|NotImplementedError|unimplemented!|todo!\("
+                r"|\blorem ipsum\b|\b(mock|dummy|fake|stub)(ed)?[_ -]?(data|user|users|response|value|items|api|result)s?\b"
+                r"|\bsample[_ -]?data\b|\bhard-?coded\b|\bfor now\b|\btemporary (fix|hack|workaround)\b"
+                r"|(?<![:.\w-])placeholder\b(?!\s*[=:\"'])|\bfallback (data|value|response)\b", re.I),
+     "Placeholder/mock/TODO marker in production code - is the real implementation missing?", "code_nontest"),
+]
+
+SECRET_RULES = [
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}"),
+    re.compile(r"\bsk-(ant-|proj-|live_|test_)?[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
+    re.compile(r"\b(rk|pk|sk)_live_[0-9A-Za-z]{16,}"),
+    re.compile(r"eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^@\s/'\"$]{4,}@", re.I),  # creds in URL
+    re.compile(r"(?i)\b(api[_-]?key|secret|passw(or)?d|pwd|token|access[_-]?key|private[_-]?key|client[_-]?secret)"
+               r"[\"']?\s*[:=]\s*[\"'][^\"'\s$<>{}]{8,}[\"']"),
+]
+SECRET_PLACEHOLDER_RE = re.compile(r"(?i)(x{4,}|your[_-]|example|changeme|dummy|<|\$\{|process\.env|os\.environ|getenv|redacted|\*{4,})")
+ASSERT_RE = re.compile(r"\bassert\w*\b|\bexpect\s*\(|\.should\b|\bt\.(Error|Fatal|Fail)\w*\s*\(|\brequire\.\w+\(|\bself\.assert|\bverify\s*\(|\bcy\.\w+\(.*\.should")
+
+
+def git(args, check=True):
+    p = subprocess.run(["git"] + args, capture_output=True, text=True, errors="replace")
+    if check and p.returncode != 0:
+        raise RuntimeError("git %s failed: %s" % (" ".join(args), p.stderr.strip()))
+    return p.stdout
+
+
+def has_head():
+    return subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], capture_output=True).returncode == 0
+
+
+def is_test(path):
+    return bool(TEST_PATH_RE.search(path))
+
+
+class Finding(dict):
+    pass
+
+
+def add(findings, sev, rule, path, line, msg, snippet=""):
+    findings.append(Finding(severity=sev, rule=rule, path=path, line=line, message=msg, snippet=snippet.strip()[:160]))
+
+
+def parse_diff(text):
+    """Yield file records: {path, old_path, status, added:[(ln,text)], removed:[(ln,text)]}."""
+    files, cur, new_ln, old_ln = [], None, 0, 0
+    for raw in text.splitlines():
+        if raw.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.*) b/(.*)$", raw)
+            cur = {"path": m.group(2) if m else raw, "old_path": m.group(1) if m else raw,
+                   "status": "M", "added": [], "removed": [], "binary": False}
+            files.append(cur)
+        elif cur is None:
+            continue
+        elif raw.startswith("new file mode"):
+            cur["status"] = "A"
+        elif raw.startswith("deleted file mode"):
+            cur["status"] = "D"
+        elif raw.startswith("rename from "):
+            cur["status"] = "R"
+        elif raw.startswith("Binary files"):
+            cur["binary"] = True
+        elif raw.startswith("@@"):
+            m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw)
+            old_ln, new_ln = int(m.group(1)), int(m.group(2))
+        elif raw.startswith("+++") or raw.startswith("---"):
+            continue
+        elif raw.startswith("+"):
+            cur["added"].append((new_ln, raw[1:]))
+            new_ln += 1
+        elif raw.startswith("-"):
+            cur["removed"].append((old_ln, raw[1:]))
+            old_ln += 1
+        elif raw.startswith(" "):
+            new_ln += 1
+            old_ln += 1
+    return files
+
+
+def untracked_files():
+    out = git(["ls-files", "--others", "--exclude-standard", "-z"])
+    recs = []
+    for path in [p for p in out.split("\0") if p]:
+        try:
+            if os.path.getsize(path) > 1_000_000:
+                continue
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except (UnicodeDecodeError, OSError):
+            continue
+        recs.append({"path": path, "old_path": path, "status": "A", "binary": False,
+                     "added": [(i + 1, l) for i, l in enumerate(lines)], "removed": []})
+    return recs
+
+
+def read_version(spec, path):
+    """spec: ('ref', name) -> git show; ('index',) -> git show :path; ('wt',) -> disk."""
+    try:
+        if spec[0] == "wt":
+            with open(path, encoding="utf-8") as fh:
+                return fh.read()
+        target = ":%s" % path if spec[0] == "index" else "%s:%s" % (spec[1], path)
+        p = subprocess.run(["git", "show", target], capture_output=True, text=True, errors="replace")
+        return p.stdout if p.returncode == 0 else ""
+    except OSError:
+        return ""
+
+
+def dep_names(path, text):
+    name = os.path.basename(path)
+    deps = set()
+    if not text.strip():
+        return deps
+    if name == "package.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return deps
+        for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            deps |= set((data.get(key) or {}).keys())
+        return deps
+    if name.endswith(".toml"):
+        try:
+            import tomllib  # py3.11+
+            data = tomllib.loads(text)
+        except Exception:
+            data = None
+        if data is not None:
+            if name == "pyproject.toml":
+                proj = data.get("project", {})
+                items = list(proj.get("dependencies", []))
+                for grp in (proj.get("optional-dependencies", {}) or {}).values():
+                    items += list(grp)
+                for grp in (data.get("dependency-groups", {}) or {}).values():
+                    items += [g for g in grp if isinstance(g, str)]
+                poetry = data.get("tool", {}).get("poetry", {})
+                deps |= set(poetry.get("dependencies", {}).keys()) - {"python"}
+                for grp in (poetry.get("group", {}) or {}).values():
+                    deps |= set((grp.get("dependencies") or {}).keys())
+                deps |= {re.split(r"[\s<>=!~\[;@]", i.strip(), maxsplit=1)[0].lower() for i in items if i.strip()}
+            else:  # Cargo.toml
+                for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    deps |= set((data.get(key) or {}).keys())
+                for tgt in (data.get("target", {}) or {}).values():
+                    for key in ("dependencies", "dev-dependencies"):
+                        deps |= set((tgt.get(key) or {}).keys())
+            return deps
+    if re.match(r"requirements.*\.(txt|in)$", name):
+        for l in text.splitlines():
+            l = l.split("#", 1)[0].strip()
+            if l and not l.startswith("-"):
+                deps.add(re.split(r"[\s<>=!~\[;@]", l, maxsplit=1)[0].lower())
+        return deps
+    if name == "go.mod":
+        for l in text.splitlines():
+            m = re.match(r"^\s*(?:require\s+)?([\w.\-]+\.[a-z]{2,}/\S+)\s+v\d", l)
+            if m:
+                deps.add(m.group(1))
+        return deps
+    return deps
+
+
+DEP_FILE_RE = re.compile(r"(^|/)(package\.json|pyproject\.toml|Cargo\.toml|go\.mod|requirements[^/]*\.(txt|in))$")
+
+
+def scan(files, old_spec, new_spec, max_lines):
+    findings, total = [], 0
+    for f in files:
+        path = f["path"]
+        if f["binary"]:
+            continue
+        test = is_test(path)
+        if not SKIP_PATH_RE.search(path):
+            total += len(f["added"]) + len(f["removed"])
+        if test and f["status"] == "D":
+            add(findings, HIGH, "test-deleted", path, 0, "Test file deleted - deleting tests to get green is test tampering")
+        elif test and f["status"] in ("M", "R") and f["removed"]:
+            add(findings, MEDIUM, "test-modified", path, 0,
+                "Existing test file modified - confirm the spec changed, not that the test was bent to fit the code")
+        if test and f["status"] != "D":
+            rem = [l for l in f["removed"] if ASSERT_RE.search(l[1])]
+            add_ = [l for l in f["added"] if ASSERT_RE.search(l[1])]
+            if len(rem) > len(add_):
+                ln, txt = rem[0]
+                add(findings, HIGH, "assert-removed", path, ln,
+                    "Net %d assertion(s) removed from tests" % (len(rem) - len(add_)), txt)
+        if DEP_FILE_RE.search(path) and f["status"] != "D":
+            old_text = "" if (old_spec[0] == "none" or f["status"] == "A") else read_version(old_spec, f["old_path"])
+            new_deps = dep_names(path, read_version(new_spec, path)) - dep_names(path, old_text)
+            for d in sorted(new_deps):
+                add(findings, MEDIUM, "new-dependency", path, 0,
+                    "New dependency `%s` - verify it exists on the registry, is maintained, and is actually needed (slopsquatting)" % d)
+        if re.search(r"(^|/)\.env(\.[\w-]+)?$", path) and not re.search(r"\.(example|sample|template)$", path) and f["status"] != "D":
+            add(findings, HIGH, "env-file", path, 0, ".env file added/changed in the diff - secrets must not be committed")
+        if SKIP_PATH_RE.search(path):
+            continue
+        is_code = bool(CODE_EXT_RE.search(path))
+        for ln, text in f["added"]:
+            if "qg-allow" in text:
+                continue
+            for rid, sev, rx, msg, scope in LINE_RULES:
+                if scope == "test" and not test:
+                    continue
+                if scope == "nontest" and test:
+                    continue
+                if scope == "code_nontest" and (test or not is_code):
+                    continue
+                if rid in ("lint-suppress", "debugger") and not is_code:
+                    continue
+                if rid == "test-skip" and not (is_code or CONFIG_EXT_RE.search(path)):
+                    continue  # docs may mention `.skip` legitimately
+                if rid == "debug-print" and "file=sys.std" in text:
+                    continue
+                if rid == "test-cmd-neutered" and os.path.basename(path) != "package.json":
+                    continue
+                if rx.search(text):
+                    add(findings, sev, rid, path, ln, msg, text)
+            for rx in SECRET_RULES:
+                m = rx.search(text)
+                if m and not SECRET_PLACEHOLDER_RE.search(m.group(0)):
+                    add(findings, HIGH, "possible-secret", path, ln,
+                        "Possible hard-coded secret - move to env/secret manager and ROTATE it if it was ever pushed", text[:60] + "...")
+                    break
+        # multi-line empty catch / except-pass in consecutive added lines
+        if is_code and not test:
+            lines = f["added"]
+            for i in range(len(lines) - 1):
+                (ln, a), (_, b) = lines[i], lines[i + 1]
+                if "qg-allow" in a or "qg-allow" in b:
+                    continue
+                if re.search(r"catch\s*(\([^)]*\))?\s*\{\s*$", a) and re.match(r"^\s*\}", b):
+                    add(findings, HIGH, "empty-catch", path, ln, "Empty catch block - fail loud or handle explicitly", a + " " + b)
+                elif re.match(r"^\s*except\b[^:]*:\s*$", a) and re.match(r"^\s*(pass|\.\.\.)\s*$", b):
+                    add(findings, HIGH, "empty-catch", path, ln, "except: pass swallows errors", a + " " + b.strip())
+    if total > max_lines:
+        add(findings, MEDIUM, "large-diff", "(diff)", 0,
+            "Diff is %d changed lines (> %d): review quality drops sharply; split into smaller PRs" % (total, max_lines))
+    return findings
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Flag AI-agent red flags in a git diff.")
+    ap.add_argument("base", nargs="?", help="base ref to diff the working tree against (default: HEAD)")
+    ap.add_argument("--staged", action="store_true", help="scan only staged changes (index vs HEAD)")
+    ap.add_argument("--strict", action="store_true", help="exit 1 on MEDIUM findings too")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--max-lines", type=int, default=400)
+    ap.add_argument("--exclude", action="append", default=[], help="glob of paths to skip (repeatable)")
+    a = ap.parse_args()
+
+    try:
+        top = git(["rev-parse", "--show-toplevel"]).strip()
+    except RuntimeError as e:
+        print("scan_diff: not a git repository (%s)" % e, file=sys.stderr)
+        return 2
+    os.chdir(top)
+    base_args = ["-U0", "--no-color", "--no-ext-diff", "-M"]
+    try:
+        if a.staged:
+            diff = git(["diff", "--cached"] + base_args)
+            old_spec, new_spec = (("ref", "HEAD") if has_head() else ("none",)), ("index",)
+            files = parse_diff(diff)
+        else:
+            if a.base:
+                git(["rev-parse", "--verify", a.base + "^{commit}"])
+                diff = git(["diff", a.base] + base_args)
+                old_spec = ("ref", a.base)
+            elif has_head():
+                diff = git(["diff", "HEAD"] + base_args)
+                old_spec = ("ref", "HEAD")
+            else:  # fresh repo, no commits yet
+                diff = git(["diff", "--cached"] + base_args)
+                old_spec = ("none",)
+            new_spec = ("wt",)
+            files = parse_diff(diff) + untracked_files()
+    except RuntimeError as e:
+        print("scan_diff: %s" % e, file=sys.stderr)
+        return 2
+
+    excludes = a.exclude + [x for x in os.environ.get("QG_SCAN_EXCLUDE", "").split(",") if x]
+    # never flag this skill's own files (they contain the patterns as examples)
+    skill_dir = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    rel = os.path.relpath(skill_dir, os.path.realpath(top))
+    if not rel.startswith(".."):
+        excludes.append(rel.replace(os.sep, "/") + "/*")
+    files = [f for f in files if not any(fnmatch.fnmatch(f["path"], g) for g in excludes)]
+    findings = scan(files, old_spec, new_spec, a.max_lines)
+    findings.sort(key=lambda f: (f["severity"] != HIGH, f["path"], f["line"]))
+    n_high = sum(f["severity"] == HIGH for f in findings)
+    n_med = len(findings) - n_high
+
+    if a.json:
+        print(json.dumps({"high": n_high, "medium": n_med, "findings": findings}, indent=2))
+    else:
+        if not findings:
+            print("scan_diff: no red flags in %d changed file(s)." % len(files))
+        for f in findings:
+            loc = f["path"] + (":%d" % f["line"] if f["line"] else "")
+            print("[%s] %s  (%s) %s" % (f["severity"], loc, f["rule"], f["message"]))
+            if f["snippet"]:
+                print("        > %s" % f["snippet"])
+        if findings:
+            print("\nscan_diff: %d HIGH, %d MEDIUM. HIGH blocks; MEDIUM needs a human look. "
+                  "Intentional? add `qg-allow: <reason>` on that line." % (n_high, n_med))
+    return 1 if n_high or (a.strict and n_med) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

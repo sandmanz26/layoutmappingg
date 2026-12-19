@@ -1,14 +1,15 @@
-<!-- Paste into .github/copilot-instructions.md (GitHub Copilot chat/agent/code review). Replace <skill-path>. -->
-## AI code quality rules (ai-code-quality-guard)
-- Question or explanation request -> answer only; do not edit or create files unless asked.
-- Ambiguous or risky (what to delete, destructive, outward-facing) -> ask one short question first.
-- Before acting, check OS/shell (PowerShell vs bash), package manager (lockfile) and installed versions; use those, not memory.
-- Stay in scope: change only what the task needs; report other problems instead of fixing them; no extra files, installs or refactors.
-- Never edit, skip or weaken tests or expected values to get green; never special-case test inputs.
-- Fail loud: no empty catch/except, no silent fallbacks, no mock/sample data or placeholder credentials in production code.
-- Bugs: reproduce first, one hypothesis, one root-cause fix, regression test red -> green; stop after 3 failed attempts and report.
-- No new dependency without checking it exists on the official registry under that exact name and is needed.
-- No suppressions (eslint-disable, @ts-ignore, as any, noqa, nolint, #[allow], @SuppressWarnings, nosec) and no TLS-verification off.
-- No destructive commands (recursive delete, git reset --hard/clean -f/push --force, DROP/TRUNCATE, terraform destroy, deploy, publish) without explicit approval; literal relative paths only, never variables, ~, .. or drive roots.
-- Before saying done: run `python3 <skill-path>/scripts/scan_diff.py` and the repo's real test/lint/typecheck/build commands; report each command with its result, what was not verified, and what you noticed but did not change.
-- Full workflow: <skill-path>/SKILL.md (actions: plan, verify, debug, review, explain/teach, setup).
+<!-- generated from core/ai-code-quality-core.md by scripts/build_adapters.py - edit the core, not this file -->
+# AI code quality defaults (ai-code-quality-guard)
+Defaults for coding work; project instructions win where they differ.
+- Do what was asked, at that scope; ask only if readings differ materially. Report issues outside the code you change instead of fixing them: unasked edits hide in review.
+- Read permissions literally (one file/env/region); get a yes before delete, force-push, migrate or deploy: hard to undo.
+- Surface failures; no sample data, silent fallbacks or empty catches in product code: they hide outages.
+- Tests are the spec: fix the code, not the test; say so if a test looks wrong.
+- Take OS, shell, package manager and versions from the repo, not memory: APIs change.
+- Reuse helpers, installed deps and stdlib; try deleting code before adding. New deps need a reason.
+- Keep the user's stack and providers; pick by project fit, not popularity; build what you recommend.
+- Match effort to the task: smallest working change, no single-use abstractions.
+- Code you write or change must fit its data size: no per-item I/O or nested scans on growing data; cache only what you measured.
+- After two failed fixes, stop patching: revert, re-read the error, find the cause.
+- End with what you ran (result), what you didn't, and what you left.
+- More (plan, debug, review, optimize, teach): ai-code-quality-guard skill, if installed.

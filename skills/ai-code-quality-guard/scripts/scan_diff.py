@@ -16,7 +16,8 @@ test scripts, swallowed errors, lint/type/security-scanner suppressions (many la
 debugger statements, possible secrets, .env files; MEDIUM: modified tests, new dependencies (npm, PyPI, Cargo,
 Go, Composer, Gem, NuGet, Gradle, pub, SwiftPM), second lockfile, TODO/mock/placeholder, debug prints, `any`,
 curl|sh, GitHub Actions not pinned to a SHA, unpinned Docker base image, privileged K8s settings,
-CRLF in shell scripts, diffs over --max-lines.
+CRLF in shell scripts, diffs over --max-lines; efficiency/flakiness (MEDIUM): `await` inside a JS/TS loop,
+`SELECT *`, Python `requests` call without `timeout`, `.unwrap()` in non-test Rust, sleeps/timeouts in tests.
 
 Exit codes: 0 = no HIGH findings, 1 = HIGH findings (or MEDIUM with --strict), 2 = usage/git error.
 Suppress one line on purpose by adding a comment containing `qg-allow: <reason>` to it.
@@ -106,6 +107,12 @@ LINE_RULES = [
     ("debug-print", MEDIUM,
      re.compile(r"\bconsole\.(log|debug|dir|trace)\s*\(|^\s*print\s*\(|\bfmt\.Print(ln|f)?\s*\(|\bSystem\.out\.print|\bvar_dump\s*\("),
      "Debug output left in non-test code (use the project logger)", "code_nontest"),
+    ("select-star", MEDIUM, re.compile(r"(?<!EXISTS\()(?<!EXISTS \()\bSELECT\s+\*\s+FROM\b", re.I),
+     "`SELECT *` - name the columns you need (stable schema contract, less I/O)", "nontest_nodoc"),
+    ("sleep-in-test", MEDIUM,
+     re.compile(r"\btime\.sleep\(\s*(?!0\s*\))|\bThread\.sleep\(|\btime\.Sleep\(|\bTask\.Delay\(|(?<![.\w])setTimeout\(\s*(resolve|res|r|done|next)\s*,|=>\s*setTimeout\(\s*\w+\s*,\s*\d"
+                r"|\bwaitForTimeout\(|\bcy\.wait\(\s*\d|\bsleep\s+\d|\bStart-Sleep\b"),
+     "Sleep/fixed delay in a test - flaky and slow; wait for the condition, or use fake timers/clocks", "test"),
     ("placeholder", MEDIUM,
      re.compile(r"\b(TODO|FIXME|XXX|HACK)\b|\bnot\s+implemented\b|NotImplementedError|unimplemented!|todo!\("
                 r"|\blorem ipsum\b|\b(mock|dummy|fake|stub)(ed)?[_ -]?(data|user|users|response|value|items|api|result)s?\b"
@@ -321,6 +328,81 @@ JS_LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bu
 PY_LOCKS = ("poetry.lock", "uv.lock", "Pipfile.lock", "pdm.lock")
 
 
+FAKE_TIMERS_RE = re.compile(r"useFakeTimers|mock\.timers|FakeTimers|freezegun|freeze_time|time-machine|vi\.advanceTimers|clock\.tick")
+JS_EXT_RE = re.compile(r"\.[cm]?[jt]sx?$|\.(vue|svelte)$", re.I)
+LOOP_RE = re.compile(r"^\s*for\s*\(")  # `for await (...)` and while/do (pagination, polling) are left alone on purpose
+RETRY_RE = re.compile(r"attempt|retr(y|ies)|tries", re.I)
+FUNC_RE = re.compile(r"=>|\bfunction\b|\basync\s*\(")
+REQ_RE = re.compile(r"\brequests\.(get|post|put|patch|delete|head|options|request)\s*\(")
+UNWRAP_RE = re.compile(r"\.unwrap\(\)")
+INFALLIBLE_RE = re.compile(r"\bwrite(ln)?!\(.*\)\.unwrap\(\)|\.(lock|read|write)\(\)\.unwrap\(\)")  # fmt to String; lock poisoning idiom
+RUST_NON_PROD_RE = re.compile(r"(^|/)(examples|benches)/|(^|/)build\.rs$")
+
+
+def _consecutive(added, i, limit):
+    """Added lines that directly follow added[i] (same hunk, consecutive line numbers)."""
+    out, prev = [], added[i][0]
+    for ln, text in added[i + 1:i + 1 + limit]:
+        if ln != prev + 1:
+            break
+        out.append((ln, text))
+        prev = ln
+    return out
+
+
+def multiline_checks(path, added, new_spec):
+    """Cheap context checks on added lines: [(line, (rule, message), snippet)]."""
+    hits = []
+    if JS_EXT_RE.search(path):
+        for i, (ln, text) in enumerate(added):
+            if "qg-allow" in text or not LOOP_RE.search(text) or RETRY_RE.search(text):
+                continue
+            body, depth = [], text.count("{") - text.count("}")
+            m = re.search(r"\)\s*await\b", text)  # single-statement body on the header line
+            if m and depth <= 0:
+                body.append((ln, text[m.start():]))
+            else:
+                for bln, btext in _consecutive(added, i, 40):
+                    if depth <= 0 and body:
+                        break
+                    body.append((bln, btext))
+                    depth += btext.count("{") - btext.count("}")
+                    if depth <= 0:
+                        break
+            for bln, btext in body:
+                if FUNC_RE.search(btext) or LOOP_RE.search(btext):
+                    break  # nested callback or loop: stop (keeps false positives low)
+                if re.search(r"\bawait\b", btext) and not re.search(r"Promise\.(all|allSettled|race|any)\b", btext) \
+                        and "qg-allow" not in btext:
+                    hits.append((bln, ("await-in-loop", "`await` inside a loop runs one item at a time - if iterations are independent, "
+                                       "use bounded Promise.all; sequential is right for dependent steps or rate limits (then qg-allow)"), btext))
+                    break
+    if path.endswith(".py"):
+        for i, (ln, text) in enumerate(added):
+            if "qg-allow" in text or not REQ_RE.search(text) or re.match(r"\s*(#|>>>|\.\.\.)", text):
+                continue
+            call = text[REQ_RE.search(text).start():]
+            depth = call.count("(") - call.count(")")
+            for _, more in _consecutive(added, i, 15) if depth > 0 else []:
+                call += more
+                depth += more.count("(") - more.count(")")
+                if depth <= 0:
+                    break
+            if "timeout" not in call:
+                hits.append((ln, ("requests-no-timeout", "`requests` call without `timeout=` can hang forever (Ruff S113) - pass a timeout"), text))
+    if path.endswith(".rs") and not RUST_NON_PROD_RE.search(path):
+        full = read_version(new_spec, path).split("\n")
+        test_from = next((n + 1 for n, l in enumerate(full) if re.match(r"\s*#\[cfg\(test\)\]", l)), None)
+        for ln, text in added:
+            if "qg-allow" in text or text.lstrip().startswith("//") or not UNWRAP_RE.search(text) or INFALLIBLE_RE.search(text):
+                continue
+            if test_from is not None and ln >= test_from:
+                continue
+            hits.append((ln, ("rust-unwrap", "`.unwrap()` in non-test Rust panics on error - propagate with `?` or handle it "
+                                             "(clippy unwrap_used, opt in)"), text))
+    return hits
+
+
 def scan(files, old_spec, new_spec, max_lines):
     findings, total = [], 0
     for f in files:
@@ -364,6 +446,12 @@ def scan(files, old_spec, new_spec, max_lines):
         is_code = bool(CODE_EXT_RE.search(path))
         doc = bool(DOC_EXT_RE.search(path))
         stages = {m.lower() for _, t in f["added"] for m in re.findall(r"^\s*FROM\s+\S+.*\s+AS\s+(\S+)", t, re.I)}
+        fake_timers = test and bool(FAKE_TIMERS_RE.search("\n".join(t for _, t in f["added"]) or ""))
+        if test and not fake_timers and f["status"] != "A":
+            fake_timers = bool(FAKE_TIMERS_RE.search(read_version(new_spec, path)))
+        if is_code and not test:
+            for ln, msg, snip in multiline_checks(path, f["added"], new_spec):
+                add(findings, MEDIUM, msg[0], path, ln, msg[1], snip)
         if SHELL_FILE_RE.search(path) and f.get("crlf"):
             add(findings, MEDIUM, "crlf-shell-script", path, f["crlf"][0],
                 "CRLF line endings in a shell script - fails with '/bin/bash^M: bad interpreter'; add `*.sh text eol=lf` to .gitattributes")
@@ -396,6 +484,10 @@ def scan(files, old_spec, new_spec, max_lines):
                 if rid == "debug-print" and "file=sys.std" in text:
                     continue
                 if rid == "test-cmd-neutered" and os.path.basename(path) != "package.json":
+                    continue
+                if rid == "select-star" and not (is_code or path.lower().endswith(".sql")):
+                    continue
+                if rid == "sleep-in-test" and fake_timers:
                     continue
                 if rid == "docker-latest":
                     m = re.match(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", text, re.I)

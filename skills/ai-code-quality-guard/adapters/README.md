@@ -16,7 +16,7 @@ Simplest team setup: commit one copy in `.agents/skills/ai-code-quality-guard/` 
 ## Hooks and their verification status
 | Tool | File to merge into | Adapter | Contract checked against docs | Live-tested |
 |---|---|---|---|---|
-| Claude Code | `.claude/settings.json` | `claude-code/settings.json` | yes (PreToolUse exit 2 + stderr; Stop exit 2; `onFailure: block` needs v2.1.295+) | **yes** - Claude Code 2.1.353, Linux: force-push blocked, Stop gate sent the agent back once and then allowed it to report |
+| Claude Code | `.claude/settings.json` | `claude-code/settings.json` | yes (PreToolUse exit 2 + stderr; Stop exit 2; `onFailure: block` needs v2.1.295+; SessionStart `hookSpecificOutput.additionalContext`) | **yes** - Claude Code 2.1.353, Linux: force-push blocked, Stop gate sent the agent back once and then allowed it to report |
 | Codex | `.codex/hooks.json` (project hooks must be **trusted**: `/hooks`) | `codex/hooks.json` | yes (tool_name `Bash`, `tool_input.command`; exit 2 + stderr blocks; Stop exit 2 continues; `commandWindows`) | **no - unverified** |
 | Cursor | `.cursor/hooks.json` | `cursor/hooks.json` | partly (`beforeShellExecution` gets `command`/`cwd`, exit 2 or `permission: deny` blocks, `stop` uses `followup_message`). Unclear in docs: whether returning `allow` skips Cursor's own approval prompt, and whether empty output counts as invalid | **no - unverified** |
 | Gemini CLI | `.gemini/settings.json` | `gemini/settings.json` | yes (BeforeTool `run_shell_command` with `tool_input.command`; exit 2 + stderr blocks; AfterAgent exit 2 = retry; timeout in ms) | **no - unverified** |
@@ -29,15 +29,25 @@ What *is* tested for every tool: `python3 scripts/selftest.py` feeds each tool's
 - Codex and Cursor run project hooks from the session/project root; the Codex adapter resolves the repo root with `git rev-parse --show-toplevel` as its docs recommend.
 - Test command for the Stop gate: `QG_TEST_CMD` env (Claude Code `env` block) or `--test-cmd "<cmd>"` (all tools; works on Windows). Keep it fast (a smoke subset if the full suite is slow).
 
-## Tools without skills or hooks
-Paste `instructions/<file>` into the tool's always-loaded instruction file. Keep it short - long rule files are followed less.
-| Tool | File |
-|---|---|
-| Codex, Copilot coding agent, Cursor, many others | `AGENTS.md` ← `instructions/AGENTS.md` |
-| GitHub Copilot | `.github/copilot-instructions.md` ← `instructions/copilot-instructions.md` |
-| Gemini CLI | `GEMINI.md` ← `instructions/GEMINI.md` |
-| Cursor rules | `.cursor/rules/ai-code-quality-guard.mdc` ← `instructions/ai-code-quality-guard.mdc` |
-| Claude Code (survives compaction) | `CLAUDE.md` ← `instructions/CLAUDE.md` |
+## Always-on core (the passive layer) - every tool
+A skill is loaded only when the model or the user picks it, so it is never "passive". The always-on layer is each tool's
+instruction file. `scripts/build_adapters.py` generates one file per tool from `core/ai-code-quality-core.md` (~1.3 KB);
+`selftest.py` fails if they drift. Use **one carrier per tool** (two copies = double tokens, no gain).
+
+| Tool | Generated file | Install to | Status |
+|---|---|---|---|
+| Claude Code (personal, all projects) | `instructions/claude-code.rules.md` | `~/.claude/rules/ai-code-quality-guard.md` | docs: rules without `paths:` load at launch and reload after compaction; **tested**: loaded in `claude -p` 2.1.353 (not inside a session scratchpad folder, which Claude Code skips) |
+| Claude Code (team) | same | `.claude/rules/ai-code-quality-guard.md` | same |
+| Codex | `instructions/AGENTS.md` | append to `~/.codex/AGENTS.md` or repo `AGENTS.md` | docs (32 KiB limit); re-injection after compaction undocumented |
+| GitHub Copilot | `instructions/copilot-instructions.md` | append to `.github/copilot-instructions.md` (Copilot also reads `AGENTS.md`) | docs; not live-tested |
+| Gemini CLI | `instructions/GEMINI.md` | append to `~/.gemini/GEMINI.md` or `./GEMINI.md` | docs (Gemini CLI was replaced by Antigravity CLI in June 2026; its mechanism is UNVERIFIED) |
+| Cursor | `instructions/ai-code-quality-guard.mdc` (`alwaysApply: true`) | `.cursor/rules/ai-code-quality-guard.mdc` | docs (now served at docs.grok.com); not live-tested |
+| Cline | `instructions/clinerules.md` | `.clinerules/ai-code-quality-guard.md` | search summary of docs only - UNVERIFIED |
+| Windsurf | `instructions/windsurf.rules.md` (`trigger: always_on`) | `.windsurf/rules/ai-code-quality-guard.md` | secondary sources; limits conflict - UNVERIFIED |
+
+Double-load cases: Claude Code reads `AGENTS.md` only when there is no `CLAUDE.md`, so `~/.claude/rules/` + `AGENTS.md` is fine by default; with `claude-md-and-agents-md` enabled it loads both - drop one. Never overwrite an existing instruction file: append, or use a separate rule file.
+
+**Optional SessionStart hook (Claude Code):** `hooks/session_context.py` prints detected OS/shell, package manager, versions and check commands (<= 600 chars) as `additionalContext`; matcher `startup|resume|clear|compact` re-injects it after compaction (in `claude-code/settings.json`). No UserPromptSubmit injection: it would cost tokens on every prompt.
 
 ## CI (the gate that works for every tool and every human)
 - `ci/github-actions.yml` → `.github/workflows/ai-quality-guard.yml`; make it a required check. Other CI systems: run `python3 <skill>/scripts/scan_diff.py origin/<base>` after a full-history checkout; exit 1 fails the job.

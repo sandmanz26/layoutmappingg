@@ -23,7 +23,7 @@ Use when the user says "teach me", "I'm learning", "help me understand", or adds
 - **Explain the diff:** after any change, walk through it in plain words; name the concept (e.g. "floating promise", "IDOR", "N+1 query").
 - **Check understanding:** finish with 2-3 short questions (e.g. "what would happen if the API returns 500?", "why does this test fail without the fix?"). Give answers only after the user tries.
 - **Pointers:** 1-2 things to read (the exact file, official doc page for the installed version).
-- All iron laws still apply - teaching never relaxes evidence, tests or scope.
+- All core rules still apply - teaching never relaxes evidence, tests or scope.
 
 ## Output format
 ```

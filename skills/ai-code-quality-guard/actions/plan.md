@@ -6,18 +6,24 @@
 ## Steps
 ```
 - [ ] 1. Restate the goal in 1-2 sentences + numbered acceptance criteria (observable, testable).
-- [ ] 2. Fingerprint (SKILL.md §1). Note versions that change how code must be written
+- [ ] 2. Environment (SKILL.md rule 5). Note versions that change how code must be written
          (e.g. framework major version, router style, ORM major, language level, min OS/SDK).
 - [ ] 3. Find what already exists: grep/search for similar names, helpers, components,
-         constants, error-handling and data-access patterns. List what you will REUSE.
-- [ ] 4. Scope fence: list the files/packages you expect to touch and what you will NOT touch.
-         Any new dependency? -> justify it and plan the registry check (law 7).
-- [ ] 5. Risks: walk the production-readiness areas the change touches (errors, input bounds,
+         constants, error-handling and data-access patterns, and the deps in the manifest.
+         List what you will REUSE. Could the goal be met by removing or simplifying code?
+- [ ] 4. Choices (library, service, pattern): keep what the project already uses; otherwise
+         stdlib first, then compare >= 2 candidates on project criteria (installed version,
+         size, maintenance, licence, team familiarity) in one line each - not popularity.
+         The code must use what you recommended. New dependency -> registry check (rule 6).
+         Bias checklist: references/decision-biases.md.
+- [ ] 5. Scope fence: list the files/packages you expect to touch and what you will NOT touch.
+         State n (data size) for anything that loops over growing data.
+- [ ] 6. Risks: walk the production-readiness areas the change touches (errors, input bounds,
          authz, data/migrations, time/money/locale, concurrency, front-end states) - one line each.
-- [ ] 6. Slice into steps of <= ~400 changed lines; each step ends green and has its own
+- [ ] 7. Slice into steps of <= ~400 changed lines; each step ends green and has its own
          verify command (test/typecheck/build/curl). Tests for a step come before or with it,
          and must fail first (red -> green).
-- [ ] 7. Ambiguity left? Ask ONE question now. Otherwise present the plan and wait for approval
+- [ ] 8. Ambiguity left? Ask ONE question now. Otherwise present the plan and wait for approval
          when the change is large, risky, or the user asked to review plans first.
 ```
 For long tasks, keep the plan + decisions in a short progress note (e.g. `NOTES.md` only if the user agrees, otherwise in your replies) so it survives context compaction; re-read it before each step.
@@ -26,7 +32,8 @@ For long tasks, keep the plan + decisions in a short progress note (e.g. `NOTES.
 ```
 Goal: ...
 Acceptance criteria: 1. ... 2. ...
-Environment: ...            Reuse: <files/functions>
+Environment: ...            Reuse: <files/functions/deps>
+Choice: <option> because <criteria>; rejected: <alternative>
 Will touch: ...             Will NOT touch: ...
 Risks: ...
 Steps: 1. <change> -> verify: `<command>`   2. ...

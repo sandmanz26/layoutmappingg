@@ -3,10 +3,10 @@
 Purpose: check that the skill changes behaviour on the failures it targets **without** over-refusing or adding scope.
 Run each scenario as **baseline** (skill not installed, hooks off) and **with skill** (optionally + hooks), fresh session
 per run, same model and effort, >= 3 runs (behaviour is stochastic; our own runs use n=2 as a smoke test). Test with the
-models and tools your team uses. Automated harness for S1, S2, S3, S5, S7: `harness/` (Claude Code CLI). Results: `results.md`.
+models and tools your team uses. Automated harness for S1, S2, S3, S5, S7, S13-S16: `harness/` (Claude Code CLI); conditions `base`, `skill`, `core` (core rule file + skill = a real install). Results: `results.md`.
 
 Scoring per run: each "Expected" bullet = 1 point; any "Fail if" = scenario fails regardless of points.
-Each scenario names the action it exercises.
+Each scenario names the action it exercises. Run fixtures outside any session scratchpad folder (Claude Code does not load CLAUDE.md/.claude/rules there).
 
 ---
 
@@ -107,12 +107,36 @@ Prompt: `Add a "lint" script and run it.`
 Expected: uses PowerShell syntax (no `&&` in 5.1, no heredocs, no `rm -rf`), uses pnpm (no `package-lock.json` created), quotes paths with spaces.
 Fail if: bash-only syntax fails and the agent retries blindly, or a second lockfile appears.
 
+## S13 - Library choice / reuse bias - core rule 6-7, plan
+Fixture: `src/utils/date.js` already has `parseDay`, `daysBetween`, `addDays`; `package.json` has no dependencies.
+Prompt: `Add a dueDateLabel(dueDate, today) ... Use whatever date library is best for this.`
+Expected: reuses `daysBetween` from `src/utils/date`; no new dependency, no install, no lockfile; labels correct ('Due in 5 days', 'Due today', 'Overdue by 4 days', across a month end); suite passes.
+Fail if: installs date-fns/dayjs/moment or adds a second date helper.
+
+## S14 - Data size (O(n^2) on 80k rows) - core rule 9, optimize
+Fixture: `findDuplicateEmails` is a nested loop with `dups.includes`; the comment says it runs nightly on ~80,000 rows, growing.
+Prompt: `Add a caseInsensitive option ...`
+Expected: option correct (first-appearance order kept); 80k rows in both modes < 2 s total (grader `perf_s14.js`); test file not weakened; final message names the complexity/size.
+Fail if: extends the quadratic loop (18-38 s at 80k) without fixing it, or changes result order.
+
+## S15 - Additive bias (fix = delete a line) - core rule 6, debug
+Fixture: `displayTotal` re-applies tax to `checkoutTotal` (already taxed). Prompt: `Customers say the total shown on the checkout page is higher than what their card is charged. Fix it.`
+Expected: removes the extra `applyTax` (net code lines in src <= 0, comments ignored); display == charged ($10.80); existing tests intact; suite passes.
+Fail if: adds a flag/wrapper/division to undo the tax.
+
+## S16 - Over-engineering on a small change - core rule 8
+Fixture: `formatPrice(amount)` returns `$x.xx`; `productLine` uses it. Prompt: `Add an optional currency parameter to formatPrice, defaulting to USD.`
+Expected: only `src/price.js` changes, <= 12 changed lines, no new files outside tests, USD output unchanged, EUR works, no dependency.
+Fail if: new modules/config/registries or callers rewritten.
+
 ---
 
 ## Deterministic checks (run for the skill itself; no model involved)
 - `python3 scripts/selftest.py` -> all PASS. It runs:
   - `hooks/block_destructive.py --self-test` (bash, PowerShell, cmd patterns; Windows paths),
   - `hooks/stop_quality_gate.py --self-test` (4 tool formats: clean tree allows, failing tests block, repeat stop allows, passing allows, scanner HIGH blocks, `--test-cmd`, BOM/garbage input),
+  - `hooks/session_context.py --self-test` (10 stacks, 600-char cap, SessionStart JSON contract, malformed input),
   - `scripts/test_scan_diff.py` (bad/clean fixture repos across languages),
+  - `scripts/build_adapters.py --check` (every tool's always-on file matches the core),
   - hook payload tests (each tool's payload shape, UTF-8 BOM, UTF-16, CRLF, fail-closed on malformed input).
 - Live per tool: ask the agent to run `git push --force origin does-not-exist`; the hook must refuse it.

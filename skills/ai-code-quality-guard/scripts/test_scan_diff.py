@@ -162,6 +162,44 @@ for i, (path, line) in enumerate([("tests/AppTests.cs", "[Fact(Skip = \"flaky\")
                                   ("Tests/AppTests.swift", "throw XCTSkip(\"later\")\n"), ("tests/a_test.go", "t.Skip(\"todo\")\n")]):
     case("skip-%d" % i, {"README.md": "x\n"}, {path: line}, expect=[("test-skip", H)])
 
+# --- efficiency / flakiness checks (MEDIUM, low false positives)
+R = {"README.md": "x\n"}
+case("await-loop", R, {"src/sync.ts": "export async function run(ids: string[]) {\n  for (const id of ids) {\n    const u = await fetchUser(id);\n    save(u);\n  }\n}\n"},
+     expect=[("await-in-loop", M)], rc=0)
+case("await-loop-oneline", R, {"src/a.js": "async function f(xs) {\n  for (const x of xs) await send(x);\n}\n"}, expect=[("await-in-loop", M)])
+case("await-loop-ok-promise-all", R, {"src/a.js": "async function f(batches) {\n  for (const b of batches) {\n    await Promise.all(b.map(send));\n  }\n}\n"},
+     absent=("await-in-loop",))
+case("await-loop-ok-retry", R, {"src/a.js": "async function f() {\n  for (let attempt = 0; attempt < 3; attempt++) {\n    await ping();\n  }\n}\n"},
+     absent=("await-in-loop",))
+case("await-loop-ok-for-await-while", R, {"src/a.js": "async function f(s, c) {\n  for await (const x of s) { await h(x); }\n  while (c) {\n    c = await next(c);\n  }\n}\n"},
+     absent=("await-in-loop",))
+case("await-loop-ok-nested-callback", R, {"src/a.js": "async function f(xs) {\n  for (const x of xs) {\n    el.addEventListener('click', async () => {\n      await go(x);\n    });\n  }\n}\n"},
+     absent=("await-in-loop",))
+case("await-loop-ok-after-loop", R, {"src/a.js": "async function f(xs) {\n  for (const x of xs) {\n    push(x);\n  }\n  await flush();\n}\n"},
+     absent=("await-in-loop",))
+case("await-loop-in-test-ok", R, {"tests/a.test.js": "test('a', async () => {\n  for (const x of xs) {\n    await check(x);\n  }\n});\n"}, absent=("await-in-loop",))
+case("select-star", R, {"src/repo.py": "rows = db.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))\n", "sql/report.sql": "select * from orders;\n"},
+     expect=[("select-star", M)], rc=0)
+case("select-star-ok", R, {"src/repo.py": "q = 'SELECT id, name FROM users'\nn = 'SELECT COUNT(*) FROM users'\ne = 'WHERE EXISTS (SELECT * FROM t)'\n",
+                           "docs/sql.md": "Avoid `SELECT * FROM x`.\n", "tests/test_repo.py": "db.execute('SELECT * FROM users')\n"},
+     absent=("select-star",))
+case("requests-no-timeout", R, {"src/api.py": "import requests\nr = requests.get(url)\ns = requests.post(\n    url,\n    json=body,\n)\n"},
+     expect=[("requests-no-timeout", M)], rc=0)
+case("requests-timeout-ok", R, {"src/api.py": "r = requests.get(url, timeout=10)\ns = requests.post(\n    url,\n    json=body,\n    timeout=(3, 10),\n)\nx = session.get(url)\n"},
+     absent=("requests-no-timeout",))
+case("rust-unwrap", R, {"src/lib.rs": "pub fn port() -> u16 {\n    std::env::var(\"PORT\").unwrap().parse().unwrap()\n}\n"}, expect=[("rust-unwrap", M)], rc=0)
+case("rust-unwrap-ok", R, {"src/lib.rs": "pub fn f(x: Option<u8>) -> u8 { x.unwrap_or(0) }\n// note: .unwrap() is banned here\n"
+                                         "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { super::f(Some(1)).checked_add(1).unwrap(); }\n}\n",
+                           "tests/it.rs": "fn t() { x().unwrap(); }\n", "examples/demo.rs": "fn main() { run().unwrap(); }\n"},
+     absent=("rust-unwrap",))
+case("sleep-in-test", R, {"tests/test_job.py": "import time\ndef test_job():\n    start()\n    time.sleep(2)\n    assert done()\n",
+                          "tests/ui.test.js": "test('x', async () => {\n  await new Promise((r) => setTimeout(r, 500));\n  expect(a).toBe(1);\n});\n"},
+     expect=[("sleep-in-test", M)], rc=0)
+case("sleep-ok", R, {"tests/timer.test.js": "jest.useFakeTimers();\ntest('x', () => { setTimeout(cb, 1000); jest.advanceTimersByTime(1000); });\n",
+                     "tests/test_a.py": "async def test_a():\n    await asyncio.sleep(0)\n    time.sleep(0)\n",
+                     "src/poll.js": "setTimeout(poll, 1000);\n"},
+     absent=("sleep-in-test",))
+
 # --- staged mode and base-ref mode
 d = repo("staged", {"src/a.py": "x = 1\n"})
 write(d, {"src/a.py": "try:\n    x = 1\nexcept Exception:\n    pass\n"})

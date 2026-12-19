@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(HERE)
 BLOCK = os.path.join(SKILL, "hooks", "block_destructive.py")
 STOP = os.path.join(SKILL, "hooks", "stop_quality_gate.py")
+CTX = os.path.join(SKILL, "hooks", "session_context.py")
 
 
 def run(args, stdin=b""):
@@ -84,7 +85,9 @@ def main():
     results = []
     for name, args in (("block_destructive self-test", [BLOCK, "--self-test"]),
                        ("stop_quality_gate self-test", [STOP, "--self-test"]),
-                       ("scan_diff tests", [os.path.join(HERE, "test_scan_diff.py")])):
+                       ("session_context self-test", [CTX, "--self-test"]),
+                       ("scan_diff tests", [os.path.join(HERE, "test_scan_diff.py")]),
+                       ("always-on adapters in sync with core", [os.path.join(HERE, "build_adapters.py"), "--check"])):
         p = run(args)
         out = (p.stdout + p.stderr).decode("utf-8", "replace").strip()
         results.append((name, p.returncode == 0, out.splitlines()[-1] if out else ""))

@@ -21,10 +21,11 @@
 3. **Test integrity** - deleted/skipped/loosened tests, changed expected values, tests that assert current (buggy) behaviour, tests that would still pass with the fix reverted, over-mocking.
 4. **Error handling** - swallowed errors, catch-all, silent fallback/sample data, missing timeouts.
 5. **Security** - authz/ownership per object (IDOR), injection (SQL/shell/HTML/path/SSRF), secrets, TLS off, CORS/RLS loosened. See references/security.md.
-6. **Scope & codebase fit** - unrelated files, duplicated helpers, new abstractions nothing needs, comment/doc/emoji noise, inconsistent patterns.
-7. **Dependencies & APIs** - new package real/needed/pinned/lockfile updated; APIs exist in the *installed* version; no deprecated API for the repo's version.
-8. **Environment** - shell/OS assumptions, path separators and case, line endings, package manager, CI matrix.
-9. **Front-end** (if UI) - loading/empty/error states, a11y, storage failures, deploy skew. **Infra/CI** (if Dockerfile/K8s/Terraform/workflows) - pinning, least privilege, secrets, see references/stacks.md.
+6. **Scope & codebase fit** - unrelated files, duplicated helpers, new abstractions nothing needs, comment/doc/emoji noise, inconsistent patterns; a bug fix that only adds code where a deletion was the fix.
+7. **Dependencies, APIs & choices** - new package real/needed/pinned/lockfile updated; could an installed dep or stdlib do it; provider/library silently switched; APIs exist in the *installed* version; no deprecated API (references/decision-biases.md, references/languages/).
+8. **Performance shape** - per-item query/HTTP/file I/O in loops, linear search inside loops, unbounded loads or fan-out, caches without invalidation; state the n where it breaks (references/performance.md).
+9. **Environment** - shell/OS assumptions, path separators and case, line endings, package manager, CI matrix.
+10. **Front-end** (if UI) - loading/empty/error states, a11y, storage failures, deploy skew. **Infra/CI** (if Dockerfile/K8s/Terraform/workflows) - pinning, least privilege, secrets, see references/languages/sql-data-infra.md.
 
 ## Severity
 - **BLOCKER** - wrong result, data loss, security hole, test tampering, fake success.

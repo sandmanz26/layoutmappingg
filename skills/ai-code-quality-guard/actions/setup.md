@@ -9,15 +9,18 @@
 - [ ] 1. Detect tools in use: .claude/ CLAUDE.md -> Claude Code | AGENTS.md .codex/ -> Codex |
          .github/copilot-instructions.md .github/ -> Copilot | .cursor/ .cursorrules -> Cursor |
          GEMINI.md .gemini/ -> Gemini CLI | .agents/ -> shared skills. Ask which others the team uses.
-- [ ] 2. Fingerprint the repo (SKILL.md §1): OS mix of the team (Windows?), real test command,
+- [ ] 2. Fingerprint the repo (or run hooks/session_context.py): OS mix of the team (Windows?), real test command,
          package manager. The test command becomes QG_TEST_CMD.
 - [ ] 3. Install the skill where each tool finds it (adapters/README.md has the table):
          .agents/skills/ (Codex, Copilot, Gemini, Cursor) and .claude/skills/ (Claude Code).
 - [ ] 4. Hooks per tool - merge the snippet from adapters/<tool>/ into that tool's config,
          fix the script paths, set QG_TEST_CMD. Mark adapters labelled "unverified" as such.
-- [ ] 5. Tools without skills/hooks: add the instruction snippet (adapters/instructions/) to
-         AGENTS.md / .github/copilot-instructions.md / GEMINI.md / .cursor/rules/.
-         Keep it short - long rule files are followed less.
+         Claude Code optional: SessionStart hook hooks/session_context.py (detected env facts,
+         re-injected after compaction). No per-prompt (UserPromptSubmit) injection: recurring cost.
+- [ ] 5. Always-on core for EVERY tool (a skill alone is not passive): copy the generated file
+         from adapters/instructions/ (README "Lapisan 1" has the path per tool). Use one carrier
+         per tool to avoid double loading. Never paste over an existing instruction file -
+         append, or add a separate rule file. Regenerate with scripts/build_adapters.py.
 - [ ] 6. CI gate (tool-agnostic, the real guarantee): adapters/ci/github-actions.yml (or the
          equivalent for GitLab/Azure/Jenkins): scan_diff.py against the base branch + the repo's
          tests/typecheck/lint. Recommend branch protection requiring it, and line-ending rules

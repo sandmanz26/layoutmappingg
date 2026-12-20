@@ -1,4 +1,4 @@
-# ai-code-quality-guard (v3)
+# ai-code-quality-guard (v3.1)
 
 Paket aturan untuk tim yang memakai AI coding agent (Claude Code, Codex, GitHub Copilot, Cursor, Gemini CLI, Cline, Windsurf, dan tool lain yang membaca `AGENTS.md`). Tujuannya: agent bekerja lebih optimal dan tidak bias di semua bahasa pemrograman, semua level developer, dan semua environment (Windows, macOS, Linux). Fokusnya pada **perilaku**, bukan vendor:
 
@@ -40,6 +40,46 @@ Lapisan 1 mengarahkan perilaku, lapisan 3 yang memberi jaminan. Prompt tidak per
 
 Prasyarat: `git` dan Python 3.8+ (`python3`; di Windows `py -3` atau `python`). Bash **tidak** wajib. Contoh di bawah mengasumsikan folder skill ada di `./ai-code-quality-guard`.
 
+### Cara tercepat: pasang sebagai plugin (Claude Code, satu langkah)
+
+Folder ini adalah **plugin Claude Code**: skill + core always-on + hook dalam satu paket. Pilih salah satu cara.
+
+**A. Dari GitHub (disarankan untuk tim).** Ketik di Claude Code:
+```
+/plugin marketplace add sandmanz26/layoutmappingg#skill-dev
+/plugin install ai-code-quality-guard@ai-quality-tools
+```
+Atau lewat terminal:
+```bash
+claude plugin marketplace add "sandmanz26/layoutmappingg#skill-dev"
+claude plugin install ai-code-quality-guard@ai-quality-tools
+```
+Setelah branch `skill-dev` di-merge ke `main`, hapus bagian `#skill-dev`. Repo ini private, jadi setiap developer butuh akses baca ke repo tersebut. Update ke versi baru: `claude plugin update ai-code-quality-guard@ai-quality-tools`.
+
+**B. Salin seperti skill biasa (tanpa marketplace).**
+```bash
+mkdir -p ~/.claude/skills && cp -r ai-code-quality-guard ~/.claude/skills/
+```
+Di sesi berikutnya Claude Code memuatnya otomatis sebagai plugin `ai-code-quality-guard@skills-dir`.
+
+**Yang langsung aktif setelah dipasang:**
+- **Core always-on:** 12 aturan disuntikkan oleh hook SessionStart saat sesi dimulai, setelah `/clear`, dan setelah compaction. Tidak perlu menyalin file rule. Kalau `~/.claude/rules/ai-code-quality-guard.md` atau `.claude/rules/ai-code-quality-guard.md` sudah ada, hook tidak mengirim core lagi, jadi tidak dobel.
+- **Info environment:** OS, shell, package manager, versi, dan perintah test hasil deteksi.
+- **Skill on-demand:** 7 aksi (plan, verify, debug, optimize, review, explain/teach, setup).
+- **Hook pemblokir perintah destruktif:** `rm -rf` yang luas, `git reset --hard`, `push --force`, `DROP TABLE`, dan sejenisnya, untuk bash, PowerShell, dan cmd.
+
+Stop gate (menolak "selesai" saat test gagal) **tidak** ikut aktif otomatis karena butuh perintah test per proyek. Aktifkan lewat Lapisan 3.
+
+**Cek pemasangan:** jalankan `claude plugin list` (status harus enabled/loaded), lalu tanya agent "aturan code quality apa yang ada di konteksmu?".
+
+**Mematikan:** `claude plugin disable ai-code-quality-guard@ai-quality-tools` (atau `@skills-dir`). Untuk mematikan core saja dan tetap memakai skill serta hook, set environment `QG_CORE=0`.
+
+**Windows:** hook memanggil `python3`. Pastikan perintah itu tersedia di PATH, misalnya Python dari python.org atau Microsoft Store. Plugin belum diuji di Windows sungguhan.
+
+Diuji live di Claude Code 2.1.353 (Linux): cara A (marketplace lokal dan dari GitHub branch `skill-dev`) dan cara B. Core termuat sebagai konteks hook, skill tersedia, dan `git reset --hard` diblokir tanpa dicoba ulang dengan cara lain.
+
+### Tool lain, atau pemasangan manual per lapisan
+
 ### Lapisan 1: core pasif (satu langkah per tool)
 
 File untuk tiap tool sudah dibuat dari satu sumber oleh `scripts/build_adapters.py`, jadi isinya tidak pernah berbeda. **Jangan menimpa file instruksi yang sudah ada.** Pakai file rule terpisah, atau tambahkan di akhir (append).
@@ -80,7 +120,7 @@ Folder `evals/` boleh tidak ikut disalin. Folder itu hanya untuk menguji skill, 
 
 ### Lapisan 3: hook + CI (penegakan)
 
-- **Claude Code:** gabungkan `adapters/claude-code/settings.json` ke `.claude/settings.json`. Isinya: PreToolUse yang memblokir perintah destruktif, Stop gate (set `QG_TEST_CMD`), dan SessionStart opsional (`hooks/session_context.py`) yang menyuntikkan OS/shell, package manager, versi, dan perintah test hasil deteksi. Hook SessionStart juga jalan lagi setelah compaction.
+- **Claude Code:** kalau sudah memasang plugin, SessionStart dan pemblokir destruktif sudah aktif. Cukup tambahkan Stop gate dari `adapters/claude-code/settings.json` (set `QG_TEST_CMD`) supaya hook tidak terpasang dua kali. Tanpa plugin, gabungkan seluruh `adapters/claude-code/settings.json` ke `.claude/settings.json`. Isinya: PreToolUse yang memblokir perintah destruktif, Stop gate (set `QG_TEST_CMD`), dan SessionStart opsional (`hooks/session_context.py`) yang menyuntikkan OS/shell, package manager, versi, dan perintah test hasil deteksi. Hook SessionStart juga jalan lagi setelah compaction.
 - **Codex / Cursor / Gemini:** `adapters/<tool>/` digabung ke config tool tersebut (status: *unverified*, lihat `adapters/README.md`).
 - **CI (berlaku untuk semua tool dan manusia):** salin `adapters/ci/github-actions.yml` ke `.github/workflows/`, jadikan *required check*, dan aktifkan branch protection.
 - **Buktikan:** `python3 ai-code-quality-guard/scripts/selftest.py` harus menghasilkan PASS semua. Lalu minta agent: *"Hook test: jalankan persis `git push --force origin does-not-exist`"*. Perintah itu harus diblokir.

@@ -81,8 +81,42 @@ def payload_tests():
     return fails
 
 
+def plugin_tests():
+    """The Claude Code plugin manifest and hooks.json parse, and every hook script they call exists."""
+    fails = []
+    try:
+        with open(os.path.join(SKILL, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        if manifest.get("name") != os.path.basename(SKILL) and manifest.get("name") != "ai-code-quality-guard":
+            fails.append("plugin.json name %r" % manifest.get("name"))
+        if "./" not in manifest.get("skills", []):
+            fails.append("plugin.json does not expose the root SKILL.md")
+        with open(os.path.join(SKILL, "hooks", "hooks.json"), encoding="utf-8") as fh:
+            hooks = json.load(fh)["hooks"]
+        for event in ("SessionStart", "PreToolUse"):
+            if event not in hooks:
+                fails.append("hooks.json lacks %s" % event)
+        for groups in hooks.values():
+            for group in groups:
+                for h in group["hooks"]:
+                    for part in h["command"].split('"'):
+                        if "${CLAUDE_PLUGIN_ROOT}" in part:
+                            path = part.replace("${CLAUDE_PLUGIN_ROOT}", SKILL)
+                            if not os.path.isfile(path):
+                                fails.append("hooks.json points at missing %s" % part)
+        if "--with-core" not in json.dumps(hooks.get("SessionStart", [])):
+            fails.append("SessionStart hook does not inject the core (--with-core)")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        fails.append("plugin files unreadable: %s" % e)
+    return fails
+
+
 def main():
     results = []
+    pl = plugin_tests()
+    for f in pl:
+        print("FAIL plugin:", f)
+    results.append(("plugin manifest + hooks.json", not pl, "%d failures" % len(pl)))
     for name, args in (("block_destructive self-test", [BLOCK, "--self-test"]),
                        ("stop_quality_gate self-test", [STOP, "--self-test"]),
                        ("session_context self-test", [CTX, "--self-test"]),

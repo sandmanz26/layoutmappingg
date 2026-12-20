@@ -17,7 +17,10 @@ debugger statements, possible secrets, .env files; MEDIUM: modified tests, new d
 Go, Composer, Gem, NuGet, Gradle, pub, SwiftPM), second lockfile, TODO/mock/placeholder, debug prints, `any`,
 curl|sh, GitHub Actions not pinned to a SHA, unpinned Docker base image, privileged K8s settings,
 CRLF in shell scripts, diffs over --max-lines; efficiency/flakiness (MEDIUM): `await` inside a JS/TS loop,
-`SELECT *`, Python `requests` call without `timeout`, `.unwrap()` in non-test Rust, sleeps/timeouts in tests.
+`SELECT *`, Python `requests` call without `timeout`, `.unwrap()` in non-test Rust, sleeps/timeouts in tests;
+override/clean/test depth (MEDIUM): file mostly rewritten or shrunk, exported/public symbol removed, `!important`
+added, duplicate-named component (Button2/ButtonNew/...), error handling changed with no test change,
+new test file without assertions.
 
 Exit codes: 0 = no HIGH findings, 1 = HIGH findings (or MEDIUM with --strict), 2 = usage/git error.
 Suppress one line on purpose by adding a comment containing `qg-allow: <reason>` to it.
@@ -328,6 +331,95 @@ JS_LOCKS = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bu
 PY_LOCKS = ("poetry.lock", "uv.lock", "Pipfile.lock", "pdm.lock")
 
 
+# --- override / clean / test-depth heuristics (all MEDIUM; thresholds tuned on express, flask, requests, gin, ripgrep history)
+REWRITE_MIN_LINES, REWRITE_RATIO = 40, 0.6      # file-rewritten: base >= 40 lines, >= 60% deleted AND >= 60% added
+SHRINK_MIN_REMOVED, SHRINK_RATIO, SHRINK_MAX_ADDED = 30, 0.5, 0.2
+STYLE_EXT_RE = re.compile(r"\.(css|scss|sass|less|styl|vue|svelte|[jt]sx|html?)$", re.I)
+EXPORT_RES = [  # (path regex, declaration regex with the name in the last group)
+    (re.compile(r"\.([cm]?[jt]sx?|vue|svelte)$", re.I),
+     re.compile(r"^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?(?:function\*?|class|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)"
+                r"|^\s*(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*="))
+    , (re.compile(r"\.pyi?$"), re.compile(r"^(?:async\s+def|def|class)\s+([A-Za-z]\w*)"))
+    , (re.compile(r"\.go$"), re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Z]\w*)|^type\s+([A-Z]\w*)"))
+    , (re.compile(r"\.rs$"), re.compile(r"^\s*pub\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|const|static|mod)\s+(\w+)"))
+    , (re.compile(r"\.(java|cs|kt)$"), re.compile(
+        r"^\s*public\s+(?:(?:static|final|abstract|sealed|partial|override|virtual|async|synchronized|readonly|data|open)\s+)*"
+        r"(?:(?:class|interface|enum|record|struct|object)\s+(\w+)|[\w<>\[\],.?]+\s+(\w+)\s*\()"))
+]
+MODULE_EXPORTS_RE = re.compile(r"module\.exports\s*=\s*\{([^}]*)\}")
+DUP_SUFFIX_RE = re.compile(r"^(.+?)(?:(?:2|New|V\d+|Copy|Old|Final)|[-_.](?:2|new|v\d+|copy|old|final|New|V\d+|Copy|Old|Final))$")
+COMPONENT_EXT_RE = re.compile(r"\.(tsx|jsx|vue|svelte|swift|kt)$", re.I)
+CONVENTIONAL_NAMES = {"index", "page", "layout", "route", "routes", "loading", "error", "not-found", "template", "default",
+                      "head", "main", "app", "mod", "__init__", "+page", "+layout", "+server", "+error", "root", "provider",
+                      "providers", "types", "constants", "styles", "config", "utils", "helpers", "contentview", "preview"}
+ERROR_PATH_RE = re.compile(r"\bcatch\b|\bexcept\b|\braise\b|\bthrow\b|\brescue\b|\bErr\(|if\s+err\s*!=\s*nil|\breject\(|\bpanic!?\("
+                           r"|\bfmt\.Errorf\(|\berrors\.New\(|\bon_error\b|\bonError\b")
+TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test|\b(?:it|test|describe)\s*\(|^func\s+Test|@Test\b|#\[test\]|\[(?:Fact|Test|TestMethod)\]"
+                         r"|^\s*(?:it|specify|describe|context)\s+['\"]|\bfunc\s+test\w*\s*\(|^\s*test_\w+\s*\(")
+INLINE_TEST_RE = re.compile(r"#\[(?:test|tokio::test|cfg\(test\))\]|^\s*test\s+\"|^\s*unittest\s*\{|^\s*>>>\s")
+TEST_ASSERT_RE = re.compile(ASSERT_RE.pattern + r"|\bAssert\.|XCTAssert|XCTFail|\braises\b|toThrow|\bshould_panic\b|\bfail\(|\bmust\.|\bcheck\.|assert_")
+
+
+def exported_names(path, text):
+    """Names declared as exported/public by one line (basic per-language patterns; misses re-exports and multi-line)."""
+    names = []
+    for prx, drx in EXPORT_RES:
+        if prx.search(path):
+            m = drx.search(text)
+            if m:
+                names += [g for g in m.groups() if g]
+            if prx is EXPORT_RES[0][0]:
+                m = MODULE_EXPORTS_RE.search(text)
+                if m:
+                    names += [n.split(":")[0].strip() for n in m.group(1).split(",") if re.match(r"\s*[A-Za-z_$][\w$]*\s*(:|$)", n)]
+    return [n for n in names if n and not n.startswith("_")]
+
+
+def override_checks(f, old_spec, findings, tracked):
+    """file-rewritten, file-shrunk, export-removed, duplicate-component for one file record."""
+    path = f["path"]
+    test = is_test(path)
+    if f["status"] == "M" and old_spec[0] != "none" and (not DOC_EXT_RE.search(path) or STYLE_EXT_RE.search(path)):
+        base_n = len(read_version(old_spec, f["old_path"]).splitlines())
+        rem, add_ = len(f["removed"]), len(f["added"])
+        if base_n >= REWRITE_MIN_LINES and rem >= REWRITE_RATIO * base_n and add_ >= REWRITE_RATIO * base_n:
+            add(findings, MEDIUM, "file-rewritten", path, 0,
+                "File mostly rewritten (-%d/+%d of %d lines): check no existing behaviour, props, comments or a11y were dropped; "
+                "prefer targeted edits" % (rem, add_, base_n))
+        elif rem >= SHRINK_MIN_REMOVED and base_n and rem >= SHRINK_RATIO * base_n and add_ < SHRINK_MAX_ADDED * base_n:
+            add(findings, MEDIUM, "file-shrunk", path, 0,
+                "File lost %d%% of its lines (-%d/+%d of %d): was this removal requested?" % (100 * rem // base_n, rem, add_, base_n))
+    if f["status"] in ("M", "R") and not test and CODE_EXT_RE.search(path):
+        added_text = "\n".join(t for _, t in f["added"])
+        seen = set()
+        for ln, text in f["removed"]:
+            if "qg-allow" in text:
+                continue
+            for name in exported_names(path, text):
+                if name in seen or re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(name), added_text):
+                    continue
+                seen.add(name)
+                refs = [p for p in git(["grep", "-lw", "--", name], check=False).split("\n") if p and p != path][:50]
+                add(findings, MEDIUM, "export-removed", path, ln,
+                    "Exported/public `%s` removed or renamed%s: keep an alias or update every caller"
+                    % (name, " - %d other file(s) still reference it" % len(refs) if refs else ""), text)
+    if f["status"] == "A":
+        folder, base = os.path.split(path)
+        stem, ext = os.path.splitext(base)
+        m = DUP_SUFFIX_RE.match(stem)
+        if m and ext and tracked is not None and (folder + "/" if folder else "") + m.group(1) + ext in tracked["paths"]:
+            add(findings, MEDIUM, "duplicate-component", path, 0,
+                "New `%s` next to existing `%s%s`: extend the original (optional prop/variant) or explain why a copy is needed"
+                % (base, m.group(1), ext))
+        elif COMPONENT_EXT_RE.search(base) and re.match(r"^[A-Z][A-Za-z0-9]*$", stem) and stem.lower() not in CONVENTIONAL_NAMES \
+                and not test and tracked is not None:
+            others = [p for p in tracked["by_base"].get(base, []) if p != path]
+            if others:
+                add(findings, MEDIUM, "duplicate-component", path, 0,
+                    "New component `%s` while `%s` already exists: reuse/extend it, or rename if it is really different"
+                    % (base, others[0]))
+
+
 FAKE_TIMERS_RE = re.compile(r"useFakeTimers|mock\.timers|FakeTimers|freezegun|freeze_time|time-machine|vi\.advanceTimers|clock\.tick")
 JS_EXT_RE = re.compile(r"\.[cm]?[jt]sx?$|\.(vue|svelte)$", re.I)
 LOOP_RE = re.compile(r"^\s*for\s*\(")  # `for await (...)` and while/do (pagination, polling) are left alone on purpose
@@ -403,8 +495,22 @@ def multiline_checks(path, added, new_spec):
     return hits
 
 
+def tracked_files():
+    try:
+        paths = set(p for p in git(["ls-files", "-z"], check=False).split("\0") if p)
+    except OSError:
+        return None
+    by_base = {}
+    for p in paths:
+        by_base.setdefault(os.path.basename(p), []).append(p)
+    return {"paths": paths, "by_base": by_base}
+
+
 def scan(files, old_spec, new_spec, max_lines):
     findings, total = [], 0
+    tracked = tracked_files() if any(f["status"] == "A" for f in files) else None
+    test_changed = any(is_test(f["path"]) and not f["binary"] for f in files) or any(
+        INLINE_TEST_RE.search(t) for f in files for _, t in f["added"])  # Rust/Zig/D inline tests, doctests
     for f in files:
         path = f["path"]
         if f["binary"]:
@@ -443,6 +549,26 @@ def scan(files, old_spec, new_spec, max_lines):
             add(findings, HIGH, "env-file", path, 0, ".env file added/changed in the diff - secrets must not be committed")
         if SKIP_PATH_RE.search(path):
             continue
+        override_checks(f, old_spec, findings, tracked)
+        is_code = bool(CODE_EXT_RE.search(path))
+        if is_code and not test and not test_changed:
+            hit = next(((ln, t) for ln, t in f["added"] if ERROR_PATH_RE.search(t) and "qg-allow" not in t
+                        and not re.match(r"\s*(#|//|\*|/\*)", t)), None)
+            if hit:
+                add(findings, MEDIUM, "error-path-untested", path, hit[0],
+                    "Error handling changed but no test file changed: add a test that drives this error path "
+                    "(or name the existing one in the report)", hit[1])
+        if test and f["status"] == "A" and is_code:
+            body = "\n".join(t for _, t in f["added"])
+            if TEST_DEF_RE.search(body) and not TEST_ASSERT_RE.search(body):
+                add(findings, MEDIUM, "test-without-assertions", path, 0,
+                    "New test file defines tests but asserts nothing (print-only tests pass whatever the code does)")
+        if STYLE_EXT_RE.search(path) and not test:
+            for ln, text in f["added"]:
+                if "!important" in text and "qg-allow" not in text:
+                    add(findings, MEDIUM, "css-important", path, ln,
+                        "`!important` added: fix specificity/ordering at the source or use a variant/token instead", text)
+                    break
         is_code = bool(CODE_EXT_RE.search(path))
         doc = bool(DOC_EXT_RE.search(path))
         stages = {m.lower() for _, t in f["added"] for m in re.findall(r"^\s*FROM\s+\S+.*\s+AS\s+(\S+)", t, re.I)}

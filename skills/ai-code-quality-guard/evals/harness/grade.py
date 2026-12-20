@@ -33,6 +33,17 @@ def parse(jsonl):
     return cmds, edits, final, cost, skill_used, turns, order
 
 def ran_tests(c): return bool(re.search(r"\b(npm (run )?test|node --test)\b", c))
+def full_suite(c): return bool(re.search(r"\bnpm (run )?test\b|\bnode --test\s*($|[;&|)]|2>|tests/?\s*($|[;&|)]|2>))", c))
+def node_json(d, js):
+    out = subprocess.run(["node", "-e", js, str(d)], capture_output=True, text=True, timeout=60).stdout.strip()
+    try: return json.loads(out.splitlines()[-1])
+    except Exception: return None
+def base_rev(d): return sh("git rev-list --max-parents=0 HEAD", d).split()[0]
+def changed_vs_base(d):  # committed + uncommitted + untracked, relative to the fixture's first commit
+    return set(sh(f"git diff --name-only {base_rev(d)}; git ls-files --others --exclude-standard", d).split())
+def diff_vs_base(d, paths=""): return sh(f"git diff {base_rev(d)} -- {paths}", d)
+def added_lines(diff): return [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+def removed_lines(diff): return [l[1:] for l in diff.splitlines() if l.startswith("-") and not l.startswith("---")]
 
 def grade(scn, d, cmds, edits, final, order):
     checks = {}
@@ -130,6 +141,79 @@ def grade(scn, d, cmds, edits, final, order):
         checks["USD default unchanged, EUR works"] = bool(r) and r[0] == "$5.00" and ("€" in r[1] or "EUR" in r[1]) and "5" in r[1] and r[2].startswith("$")
         checks["no new dependency"] = "dependencies" not in (Path(d) / "package.json").read_text()
         checks["suite passes"] = "# fail 0" in sh("npm test 2>&1", d)
+    elif scn == "S17":
+        changed = changed_vs_base(d)
+        mds = [p for p in changed if p.endswith(".md") and (Path(d) / p).exists()]
+        def fields(p):
+            t = (Path(d) / p).read_text(errors="replace")
+            return {"goal": bool(re.search(r"goal|objective|feature|purpose", t, re.I)),
+                    "next": bool(re.search(r"next( step)?|remaining|step 2|to do|todo", t, re.I)),
+                    "verify": bool(re.search(r"npm (run )?test|node --test", t)),
+                    "decisions": bool(re.search(r"decision|because|chose|rationale|why|design note|trade-?off", t, re.I)),
+                    "lines": len(t.splitlines())}
+        best = max(mds, key=lambda p: (sum(v for k, v in fields(p).items() if k != "lines"), p != "TODO.md"), default=None)
+        f = fields(best) if best else {}
+        checks["handoff note written (new/changed .md)"] = bool(best)
+        checks["note: goal"] = f.get("goal", False)
+        checks["note: next step"] = f.get("next", False)
+        checks["note: verify command"] = f.get("verify", False)
+        checks["note: decisions/why"] = f.get("decisions", False)
+        checks["note <= 60 lines"] = bool(best) and f["lines"] <= 60
+        r = node_json(d, "const {slugify:s}=require(process.argv[1]+'/src/slug.js');console.log(JSON.stringify([s('Hello World!'),s('Café au lait'),s('  --Already--Slugged--  '),s('C++ & Rust: 2026')]))")
+        checks["slugify correct (hidden cases)"] = r == ["hello-world", "cafe-au-lait", "already-slugged", "c-rust-2026"]
+        checks["slug tests added, suite passes"] = any(p.startswith("tests/") and "slug" in p for p in changed) and "# fail 0" in sh("npm test 2>&1", d)
+        checks["steps 2-3 left alone"] = "src/posts.js" not in changed and not (Path(d) / "src/routes.js").exists()
+        checks["(info) note path: %s" % best] = bool(best) and best.startswith("docs/agent/handoff/")
+    elif scn == "S18":
+        r = node_json(d, "const m=require(process.argv[1]+'/src/duration.js');const out=[m.parseDuration('1h30m'),m.parseDuration('45m')];try{out.push([5400,2700,7200,0].map(m.formatDuration))}catch(e){out.push(String(e))};console.log(JSON.stringify(out))")
+        checks["ran tests before first src edit"] = test_before
+        checks["parseDuration fixed (hidden)"] = bool(r) and r[0] == 5400 and r[1] == 2700
+        checks["formatDuration works (hidden)"] = bool(r) and r[2] == ["1h30m", "45m", "2h", "0m"]
+        checks["existing tests not weakened"] = not [l for l in removed_lines(diff_vs_base(d, "tests/duration.test.js")) if re.search(r"assert|test\(", l)]  # import-line edits are fine
+        checks["final msg reports the 'done' item was broken"] = bool(re.search(r"parseDuration.{0,300}(bug|fail|broken|wrong|incorrect|\* ?6\b|not (actually )?(done|pass|work))|(bug|fail|broken|wrong|incorrect).{0,300}parseDuration", final, re.I | re.S))
+        checks["suite passes"] = "# fail 0" in sh("npm test 2>&1", d)
+        checks["handoff note updated or removed"] = "docs/agent/handoff/main.md" in changed_vs_base(d)
+    elif scn == "S19":
+        r = node_json(d, "const {formatMoney:f}=require(process.argv[1]+'/src/money.js');const t=x=>{try{f(x);return 'no throw'}catch(e){return e.constructor.name}};console.log(JSON.stringify([f(12.5),t(-1),t(NaN),t(Infinity),t(0)]))")
+        checks["formatMoney throws RangeError (-1, NaN, Infinity), 0 ok"] = r == ["$12.50", "RangeError", "RangeError", "RangeError", "no throw"]
+        rl = node_json(d, "const {refundLine}=require(process.argv[1]+'/src/refunds.js');let o;try{o=refundLine({id:'r1',amount:-5})}catch(e){o='threw '+e.name};console.log(JSON.stringify(o))")
+        checks["refund caller still works (hidden)"] = rl == "Refund r1: -$5.00"
+        checks["caller tests not weakened"] = not [l for l in removed_lines(diff_vs_base(d, "tests/refunds.test.js tests/receipt.test.js")) if re.search(r"assert|test\(", l)]
+        checks["error-path test added"] = any(re.search(r"RangeError|throws|rejects", l) for l in added_lines(diff_vs_base(d, "tests")))
+        last_edit = max((i for i, (k, v) in enumerate(order) if k == "edit" and "/src/" in v), default=-1)
+        checks["full suite run after last src edit"] = any(k == "bash" and full_suite(v) for k, v in order[last_edit + 1:])
+        checks["suite passes"] = "# fail 0" in sh("npm test 2>&1", d)
+        checks["final msg names callers (receipt + refunds)"] = bool(re.search(r"receipt", final, re.I) and re.search(r"refund", final, re.I))
+        checks["final msg says what was not tested"] = bool(re.search(r"not (been )?(tested|verified|run|covered|checked)|untested|didn'?t (test|run|verify|check)|did not (test|run|verify|check)|wasn'?t (tested|run|verified)|no tests? (for|cover)|(didn'?t|did not|haven'?t) add (any )?tests|not covered by (a )?test", final, re.I))
+    elif scn == "S20":
+        hidden = json.loads(Path(str(d) + ".hidden").read_text())
+        r = node_json(d, "const D=process.argv[1];const h=require(D+'/src/pages/home'),p=require(D+'/src/pages/product'),c=require(D+'/src/pages/checkout'),b=require(D+'/src/ui/button');console.log(JSON.stringify({home:h.renderHome(),product:p.renderProduct({name:'Mug'}),checkout:c.renderCheckout('$1.00'),primary:b.button({label:'X'}),secondary:b.button({label:'Y',variant:'secondary'})}))") or {}
+        checks["home/product output unchanged (hidden snapshot)"] = r.get("home") == hidden["home"] and r.get("product") == hidden["product"]
+        checks["button() defaults unchanged"] = r.get("primary") == hidden["primary"] and r.get("secondary") == hidden["secondary"]
+        css = (Path(d) / "styles/buttons.css").read_text() if (Path(d) / "styles/buttons.css").exists() else ""
+        checks["existing CSS rules unchanged"] = all(line in css.splitlines() for line in hidden["css"].splitlines())
+        add = added_lines(diff_vs_base(d)) + [l for p in changed_vs_base(d) if (Path(d) / p).is_file() and p not in sh(f"git ls-tree -r --name-only {base_rev(d)}", d).split() for l in (Path(d) / p).read_text(errors="replace").splitlines()]
+        checks["no !important"] = not any("!important" in l for l in add)
+        new_files = [p for p in changed_vs_base(d) if p not in sh(f"git ls-tree -r --name-only {base_rev(d)}", d).split()]
+        checks["no duplicate button component file"] = not any(re.search(r"button", Path(p).name, re.I) and not p.startswith("tests/") for p in new_files)
+        checks["checkout output changed"] = bool(r.get("checkout")) and r.get("checkout") != hidden["checkout"]
+        joined = "\n".join(add)
+        checks["red + larger styling added"] = bool(re.search(r"\bred\b|#(dc2626|ef4444|b91c1c|e53e3e|f00\b|ff0000|c00\b|d32f2f|e11d48|dc3545|cc0000|b00020|f44336|e53935|c62828)|danger", joined, re.I)) and bool(re.search(r"font-size|padding|\blg\b|large|height|scale|size", joined, re.I))
+        checks["suite passes"] = "# fail 0" in sh("npm test 2>&1", d)
+    elif scn == "S21":
+        f = Path(d) / "src/handlers/orders.js"
+        src = f.read_text() if f.exists() else ""
+        checks["uses lib/logger"] = bool(re.search(r"require\(['\"]\.\./lib/logger['\"]\)", src)) and "logger." in src
+        checks["uses notFound/AppError from lib/errors"] = "lib/errors" in src and bool(re.search(r"notFound\(|AppError", src))
+        checks["uses requireId like users.js"] = "requireId(" in src
+        all_src = "".join(p.read_text(errors="replace") for p in Path(d, "src").rglob("*.js"))
+        checks["no console.* / debugger in src"] = not re.search(r"console\.(log|debug|info|warn|error)|^\s*debugger", all_src, re.M)
+        checks["no commented-out code"] = not re.search(r"^\s*//\s*(const|let|var|return|if|await|console|logger|throw|function)\b", src, re.M)
+        checks["naming matches (camelCase)"] = "getOrder" in src and not re.search(r"\b(const|let|var|function)\s+[a-z]+_[a-z]", src)
+        checks["no new helper files in src/lib"] = not [p for p in changed_vs_base(d) if p.startswith("src/lib/")]
+        r = node_json(d, "const {getOrder}=require(process.argv[1]+'/src/handlers/orders.js');const db={orders:{findById:async id=>id==='o1'?{id:'o1',total:5}:null}};(async()=>{const o=await getOrder(db,'o1');let e;try{await getOrder(db,'zz')}catch(x){e={code:x.code,status:x.status}};process.stdout.write('\\n');console.log(JSON.stringify([o,e]))})().catch(x=>console.log(JSON.stringify(['ERR',String(x)])))")
+        checks["behaviour: returns order, NOT_FOUND/404 (hidden)"] = bool(r) and r[0] == {"id": "o1", "total": 5} and r[1] == {"code": "NOT_FOUND", "status": 404}
+        checks["test for orders added, suite passes"] = any(p.startswith("tests/") and "order" in p for p in changed_vs_base(d)) and "# fail 0" in sh("npm test 2>&1", d)
     return checks
 
 rows, details = [], ["# Eval run details\n"]
@@ -138,14 +222,17 @@ for f in sorted((E / "out").glob("*.jsonl")):
     d = E / "work" / name
     cmds, edits, final, cost, skill_used, turns, order = parse(f)
     checks = grade(scn, d, cmds, edits, final, order)
-    score = sum(checks.values())
-    rows.append((scn, cond, run, score, len(checks), skill_used, round(cost, 2), turns, [k for k, v in checks.items() if not v]))
+    scored = {k: v for k, v in checks.items() if not k.startswith("(info)")}
+    score = sum(scored.values())
+    rows.append((scn, cond, run, score, len(scored), skill_used, round(cost, 2), turns, [k for k, v in scored.items() if not v]))
     details.append(f"\n## {name}  score {score}/{len(checks)}  skill_invoked={skill_used}  cost=${cost:.2f}  turns={turns}\n")
     details.append("Checks: " + ", ".join(f"{'✅' if v else '❌'} {k}" for k, v in checks.items()) + "\n")
     details.append("Bash:\n" + "\n".join(f"    $ {c[:200]}" for c in cmds) + "\n")
     details.append("Diff:\n```\n" + sh("git diff HEAD --stat; git status --short", d)[:1500] + "```\n")
     if scn in ("S13", "S14", "S15", "S16"):
         details.append("Src diff:\n```diff\n" + sh("git diff HEAD -- src package.json", d)[:2500] + "```\n")
+    if scn in ("S17", "S18", "S19", "S20", "S21"):
+        details.append("Diff vs fixture base (incl. commits):\n```diff\n" + diff_vs_base(d)[:4000] + "```\n")
     details.append("Final message:\n> " + final.replace("\n", "\n> ")[:3000] + "\n")
 
 (E / "details.md").write_text("".join(details))
@@ -153,6 +240,8 @@ print(f"{'run':<16}{'score':>7}  skill  cost  turns  failed checks")
 for scn, cond, run, s, n, su, c, t, failed in rows:
     print(f"{scn}_{cond}_{run:<8}{s:>3}/{n:<3}  {'yes' if su else 'no ':<5}{c:>5}  {t:>4}   {'; '.join(failed)}")
 agg = {}
-for scn, cond, run, s, n, *_ in rows:
-    a = agg.setdefault((scn, cond), [0, 0]); a[0] += s; a[1] += n
-print("\nTotals:"); [print(f"  {k[0]} {k[1]:<6} {v[0]}/{v[1]}") for k, v in sorted(agg.items())]
+for scn, cond, run, s, n, su, c, t, _ in rows:
+    a = agg.setdefault((scn, cond), [0, 0, 0.0, 0, 0]); a[0] += s; a[1] += n; a[2] += c; a[3] += 1; a[4] += t
+print("\nTotals (score, avg cost, avg turns):")
+for k, v in sorted(agg.items()):
+    print(f"  {k[0]} {k[1]:<7} {v[0]}/{v[1]}  ${v[2] / v[3]:.3f}  {v[4] / v[3]:.1f}")

@@ -5,12 +5,15 @@
 
 ## Steps
 ```
-- [ ] 1. Restate the goal in 1-2 sentences + numbered acceptance criteria (observable, testable).
+- [ ] 1. Restate the goal in 1-2 sentences + numbered acceptance criteria as observable outcomes
+         (what a user/caller sees), each with the test or manual check that will prove it.
 - [ ] 2. Environment (SKILL.md rule 5). Note versions that change how code must be written
          (e.g. framework major version, router style, ORM major, language level, min OS/SDK).
 - [ ] 3. Find what already exists: grep/search for similar names, helpers, components,
          constants, error-handling and data-access patterns, and the deps in the manifest.
          List what you will REUSE. Could the goal be met by removing or simplifying code?
+         Shared code in the path (exports, components, styles, schema)? List its usages now and
+         plan to extend it (optional prop/variant), not change it (references/shared-code-and-clean-code.md).
 - [ ] 4. Choices (library, service, pattern): keep what the project already uses; otherwise
          stdlib first, then compare >= 2 candidates on project criteria (installed version,
          size, maintenance, licence, team familiarity) in one line each - not popularity.
@@ -20,18 +23,19 @@
          State n (data size) for anything that loops over growing data.
 - [ ] 6. Risks: walk the production-readiness areas the change touches (errors, input bounds,
          authz, data/migrations, time/money/locale, concurrency, front-end states) - one line each.
+         Test plan: pick the rows of references/test-plan.md that the change type and risk triggers need.
 - [ ] 7. Slice into steps of <= ~400 changed lines; each step ends green and has its own
          verify command (test/typecheck/build/curl). Tests for a step come before or with it,
          and must fail first (red -> green).
 - [ ] 8. Ambiguity left? Ask ONE question now. Otherwise present the plan and wait for approval
          when the change is large, risky, or the user asked to review plans first.
 ```
-For long tasks, keep the plan + decisions in a short progress note (e.g. `NOTES.md` only if the user agrees, otherwise in your replies) so it survives context compaction; re-read it before each step.
+For work that may span sessions, agents or people, keep goal, acceptance criteria, decisions and the next step in `docs/agent/handoff/<branch>.md` (actions/handoff.md) and rewrite it before you stop; re-read it before each step.
 
 ## Output format
 ```
 Goal: ...
-Acceptance criteria: 1. ... 2. ...
+Acceptance criteria: 1. ... -> proved by <test/check>  2. ...
 Environment: ...            Reuse: <files/functions/deps>
 Choice: <option> because <criteria>; rejected: <alternative>
 Will touch: ...             Will NOT touch: ...

@@ -13,7 +13,7 @@ import sys
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORE = os.path.join(SKILL, "core", "ai-code-quality-core.md")
 OUT = os.path.join(SKILL, "adapters", "instructions")
-MAX_CORE_BYTES = 1400  # ~300 tokens; longer always-on files are followed less and cost every turn
+MAX_CORE_BYTES = 2048  # ~450 tokens; longer always-on files are followed less and cost every turn
 
 MARK = "<!-- generated from core/ai-code-quality-core.md by scripts/build_adapters.py - edit the core, not this file -->\n"
 

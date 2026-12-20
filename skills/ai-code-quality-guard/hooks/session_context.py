@@ -9,11 +9,15 @@ when the hook matcher includes `compact`.
   settings.json:  "SessionStart": [{"matcher": "startup|resume|clear|compact",
                      "hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/session_context.py\"", "timeout": 10}]}]
 
-Usage: session_context.py [--with-core] [--plain] [--dir PATH] [--self-test]
+Usage: session_context.py [--with-core] [--handoff] [--plain] [--dir PATH] [--self-test]
   default      read the hook payload (JSON) on stdin, print {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ...}}
   --with-core  also prepend core/ai-code-quality-core.md (the always-on defaults). This is how the plugin makes the
                core passive. Skipped when ~/.claude/rules or <project>/.claude/rules already has
                ai-code-quality-guard.md (no double load), or when the environment sets QG_CORE=0.
+  --handoff    also add the current branch's handoff note (docs/agent/handoff/<branch>.md or .agent/handoff/<branch>.md,
+               '/' in the branch name -> '-'): its path, the first 1,500 chars, and a staleness warning when the
+               commit stamped in the note ("@ <sha>") is not HEAD. Detached HEAD: used only if exactly one note exists.
+               Git state is read from .git files (worktrees and packed-refs included); no git command is run.
   --plain      print the summary as plain text (other tools, or to see what the agent gets)
 It never blocks a session: any error -> exit 0 with no output. Reads files only; runs no commands.
 """
@@ -235,6 +239,85 @@ def summary(root):
     return text if len(text) <= MAX else text[: MAX - 3] + "..."
 
 
+HANDOFF_DIRS = (("docs", "agent", "handoff"), (".agent", "handoff"))
+HANDOFF_MAX = 1500
+
+
+def git_head(root):
+    """(branch or None, head sha or '') from .git files only. Detached HEAD -> (None, sha)."""
+    dotgit = os.path.join(root, ".git")
+    gitdir = dotgit
+    if os.path.isfile(dotgit):  # worktree or submodule: "gitdir: <path>"
+        m = re.match(r"gitdir:\s*(.+)", read(root, ".git").strip())
+        if not m:
+            return None, ""
+        gitdir = os.path.normpath(os.path.join(root, m.group(1).strip()))
+    common = gitdir
+    cd = read(gitdir, "commondir").strip()
+    if cd:
+        common = os.path.normpath(os.path.join(gitdir, cd))
+    head = read(gitdir, "HEAD").strip()
+    if not head:
+        return None, ""
+    if not head.startswith("ref:"):
+        return None, head
+    ref = head[4:].strip()
+    branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+    sha = read(gitdir, ref).strip() or read(common, ref).strip()
+    if not sha:
+        for line in read(common, "packed-refs").splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == ref:
+                sha = parts[0]
+                break
+    return branch, sha
+
+
+def handoff_note(root):
+    """(relative path, text, head sha, branch) of the current branch's handoff note, or None."""
+    branch, sha = git_head(root)
+    cands = []
+    if branch:
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip("-") or "branch"
+        for d in HANDOFF_DIRS:
+            cands.append(os.path.join(*(d + (safe + ".md",))))
+            if safe != branch:
+                cands.append(os.path.join(*(d + tuple(branch.split("/")[:-1]) + (branch.split("/")[-1] + ".md",))))
+    else:  # detached HEAD: only an unambiguous single note
+        notes = []
+        for d in HANDOFF_DIRS:
+            full = os.path.join(root, *d)
+            if os.path.isdir(full):
+                notes += [os.path.join(*(d + (f,))) for f in sorted(os.listdir(full)) if f.endswith(".md")]
+        cands = notes if len(notes) == 1 else []
+    for rel in cands:
+        text = read(root, rel, limit=20_000)
+        if text.strip():
+            return rel.replace(os.sep, "/"), text, sha, branch
+    return None
+
+
+def handoff_context(root):
+    found = handoff_note(root)
+    if not found:
+        return ""
+    rel, text, sha, branch = found
+    head = "\n".join(text.splitlines()[:6])
+    m = re.search(r"@\s*([0-9a-f]{7,40})\b", head)
+    if not m:
+        stale = "It has no '@ <commit>' stamp: check git log before trusting it."
+    elif sha and not sha.startswith(m.group(1)) and not m.group(1).startswith(sha[:7]):
+        stale = ("STALE: written at %s, HEAD is %s - commits after the note are not described in it." % (m.group(1)[:7], sha[:7]))
+    else:
+        stale = "Stamped at HEAD."
+    body = text.strip()
+    if len(body) > HANDOFF_MAX:
+        body = body[:HANDOFF_MAX].rstrip() + "\n[... truncated - read the file]"
+    return ("Handoff note for %s: %s. %s Run its Verify command before trusting anything marked done; "
+            "rewrite the note before you stop (ai-code-quality-guard actions/handoff.md).\n%s"
+            % ("branch " + branch if branch else "detached HEAD", rel, stale, body))
+
+
 def self_test():
     import tempfile
     fails = []
@@ -335,10 +418,88 @@ def self_test():
                 fails.append("--with-core QG_CORE=%s gave %r" % (qg_core, ctx[:120]))
         except Exception as e:
             fails.append("--with-core bad JSON: %s %r" % (e, p.stdout[:200]))
+    n_handoff = handoff_tests(base, fails)
     for f in fails:
         print("FAIL", f)
-    print("session_context self-test: %d cases, %d failures  [%s]" % (len(cases) + 5 + n_core, len(fails), base))
+    print("session_context self-test: %d cases, %d failures  [%s]" % (len(cases) + 5 + n_core + n_handoff, len(fails), base))
     return 1 if fails else 0
+
+
+def handoff_tests(base, fails):
+    """Handoff injection: branch with '/', staleness, detached HEAD, worktree .git file, packed-refs, size caps."""
+    import subprocess
+    n = 0
+
+    def g(d, *a):
+        return subprocess.run(["git"] + list(a), cwd=d, capture_output=True, text=True).stdout.strip()
+
+    d = os.path.join(base, "handoff-repo")
+    os.makedirs(d)
+    for a in (["init", "-q", "-b", "feature/login-form"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+        g(d, *a)
+    open(os.path.join(d, "a.txt"), "w").close()
+    g(d, "add", "-A")
+    g(d, "commit", "-qm", "base")
+    sha = g(d, "rev-parse", "HEAD")
+    note_dir = os.path.join(d, "docs", "agent", "handoff")
+    os.makedirs(note_dir)
+    note = os.path.join(note_dir, "feature-login-form.md")
+    with open(note, "w") as fh:
+        fh.write("# Handoff: login form - 2026-12-20 @ %s (agent)\nNext step: wire submit\nVerify: `npm test`\n" % sha[:7] + "x" * 3000)
+    ctx = handoff_context(d)
+    n += 1
+    if "docs/agent/handoff/feature-login-form.md" not in ctx or "Stamped at HEAD" not in ctx or "Next step: wire submit" not in ctx:
+        fails.append("handoff: branch with '/' not found or not fresh: %r" % ctx[:300])
+    n += 1
+    if len(ctx) > HANDOFF_MAX + 400 or "truncated" not in ctx:
+        fails.append("handoff: not truncated (%d chars)" % len(ctx))
+    with open(os.path.join(d, "b.txt"), "w") as fh:
+        fh.write("b")
+    g(d, "add", "-A")
+    g(d, "commit", "-qm", "more")
+    n += 1
+    if "STALE" not in handoff_context(d):
+        fails.append("handoff: stale note (sha != HEAD) not flagged")
+    g(d, "pack-refs", "--all")
+    n += 1
+    if git_head(d) != ("feature/login-form", g(d, "rev-parse", "HEAD")):
+        fails.append("handoff: packed-refs HEAD not resolved: %r" % (git_head(d),))
+    g(d, "checkout", "-q", "--detach")
+    n += 1
+    if "detached HEAD" not in handoff_context(d):
+        fails.append("handoff: detached HEAD with one note not injected")
+    with open(os.path.join(note_dir, "other.md"), "w") as fh:
+        fh.write("# Handoff: other\n")
+    n += 1
+    if handoff_context(d):
+        fails.append("handoff: detached HEAD with 2 notes must inject nothing")
+    g(d, "checkout", "-q", "feature/login-form")
+    wt = os.path.join(base, "handoff-wt")
+    g(d, "worktree", "add", "-q", "-b", "fix/x", wt)
+    os.makedirs(os.path.join(wt, ".agent", "handoff"))
+    with open(os.path.join(wt, ".agent", "handoff", "fix-x.md"), "w") as fh:
+        fh.write("# Handoff: x\nVerify: `make test`\n")
+    ctx = handoff_context(wt)
+    n += 1
+    if ".agent/handoff/fix-x.md" not in ctx or "no '@ <commit>' stamp" not in ctx:
+        fails.append("handoff: worktree/.agent note not found: %r" % ctx[:200])
+    n += 1
+    if handoff_context(os.path.join(base, "go")):
+        fails.append("handoff: repo without a note must inject nothing")
+    # end to end: --with-core --handoff stays well under the 10,000-char hook cap
+    env = dict(os.environ, HOME=os.path.join(base, "home-empty"), USERPROFILE=os.path.join(base, "home-empty"), QG_CORE="1")
+    env.pop("CLAUDE_PROJECT_DIR", None)
+    p = subprocess.run([sys.executable, os.path.abspath(__file__), "--with-core", "--handoff"],
+                       input=json.dumps({"cwd": d, "hook_event_name": "SessionStart", "source": "resume"}).encode(),
+                       capture_output=True, env=env)
+    n += 1
+    try:
+        ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+        if "AI code quality defaults" not in ctx or "Handoff note" not in ctx or len(ctx) > 5000:
+            fails.append("handoff e2e: %d chars, %r" % (len(ctx), ctx[:100]))
+    except Exception as e:
+        fails.append("handoff e2e bad JSON: %s %r" % (e, p.stdout[:200]))
+    return n
 
 
 CORE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core", "ai-code-quality-core.md")
@@ -382,6 +543,9 @@ def main(argv):
     if "--with-core" in argv:
         core = core_text(root)
         text = core + "\n\n" + text if core else text
+    if "--handoff" in argv:
+        note = handoff_context(root)
+        text = text + "\n\n" + note if note else text
     if plain:
         print(text)
     else:

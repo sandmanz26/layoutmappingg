@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/session_context.py\"",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/session_context.py\" --handoff",
             "timeout": 10
           }
         ]
@@ -45,6 +45,18 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/stop_quality_gate.py\" --tool claude",
             "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/pre_compact.py\"",
+            "timeout": 10
           }
         ]
       }

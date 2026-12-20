@@ -200,6 +200,63 @@ case("sleep-ok", R, {"tests/timer.test.js": "jest.useFakeTimers();\ntest('x', ()
                      "src/poll.js": "setTimeout(poll, 1000);\n"},
      absent=("sleep-in-test",))
 
+# --- override / clean code / test depth (MEDIUM)
+BIG = "".join("const v%d = compute(%d);\n" % (i, i) for i in range(60))
+NEW = "".join("let w%d = other(%d);\n" % (i, i) for i in range(60))
+case("file-rewritten", {"src/big.js": BIG}, {"src/big.js": NEW}, expect=[("file-rewritten", M)], absent=("file-shrunk",), rc=0)
+case("file-small-edit-ok", {"src/big.js": BIG}, {"src/big.js": BIG.replace("compute(3)", "compute(33)").replace("compute(9)", "compute(99)")},
+     absent=("file-rewritten", "file-shrunk"))
+case("file-rewritten-small-file-ok", {"src/small.js": BIG[:300]}, {"src/small.js": NEW[:300]}, absent=("file-rewritten",))
+MK = "".join("target%d:\n\techo %d\n" % (i, i) for i in range(40))
+case("file-shrunk", {"Makefile": MK}, {"Makefile": MK[:200] + "ssh:\n\techo tunnel\n"}, expect=[("file-shrunk", M)])
+case("file-shrunk-half-ok", {"src/big.js": BIG}, {"src/big.js": BIG.split("const v40")[0] + "const v40 = 1;\n"},
+     absent=("file-shrunk",))  # 19 of 60 removed: below 30 lines
+case("rewrite-new-file-ok", R, {"src/big.js": NEW}, absent=("file-rewritten", "file-shrunk"))
+case("export-removed-js", {"src/fmt.js": "export function formatPrice(n) { return n; }\nexport const LIMIT = 3;\n", "src/use.js": "import { formatPrice } from './fmt';\n"},
+     {"src/fmt.js": "export const LIMIT = 3;\n"}, expect=[("export-removed", M)], rc=0)
+case("export-removed-module-exports", {"src/a.js": "function a() {}\nfunction b() {}\nmodule.exports = { a, b };\n"},
+     {"src/a.js": "function a() {}\nmodule.exports = { a };\n"}, expect=[("export-removed", M)])
+case("export-signature-change-ok", {"src/fmt.ts": "export function formatPrice(n: number) { return n; }\n"},
+     {"src/fmt.ts": "export function formatPrice(n: number, currency = 'USD') { return n; }\n"}, absent=("export-removed",))
+case("export-removed-py-go-rs-java", {"pkg/a.py": "def public_fn():\n    return 1\n\ndef _private():\n    return 2\n",
+                                       "pkg/a.go": "package a\nfunc Exported() int { return 1 }\nfunc local() int { return 2 }\n",
+                                       "src/lib.rs": "pub fn api() {}\nfn helper() {}\n",
+                                       "src/A.java": "public class A {\n  public int total(int x) { return x; }\n}\n"},
+     {"pkg/a.py": "def _private():\n    return 2\n", "pkg/a.go": "package a\nfunc local() int { return 2 }\n",
+      "src/lib.rs": "fn helper() {}\n", "src/A.java": "public class A {\n}\n"}, expect=[("export-removed", M)])
+case("export-private-removed-ok", {"pkg/a.py": "def keep():\n    return 1\n\ndef _private():\n    return 2\n", "pkg/a.go": "package a\nfunc local() int { return 2 }\n"},
+     {"pkg/a.py": "def keep():\n    return 1\n", "pkg/a.go": "package a\n"}, absent=("export-removed",))
+case("export-removed-test-file-ok", {"tests/test_a.py": "def test_a():\n    assert 1\n\ndef test_b():\n    assert 2\n"},
+     {"tests/test_a.py": "def test_a():\n    assert 1\n"}, absent=("export-removed",))
+case("css-important", R, {"src/button.css": ".btn { color: red !important; }\n", "src/Card.tsx": "const s = { color: 'red' };\n"},
+     expect=[("css-important", M)], rc=0)
+case("css-important-ok", {"src/button.css": ".btn { color: red !important; }\n"},
+     {"src/button.css": ".btn { color: red !important; }\n.btn--lg { padding: 2rem; }\n", "docs/css.md": "never use !important\n",
+      "src/reset.css": ".sr-only { clip: auto !important; } /* qg-allow: a11y utility */\n"}, absent=("css-important",))
+case("duplicate-component-suffix", {"src/components/Button.tsx": "export const Button = () => null;\n"},
+     {"src/components/Button2.tsx": "export const Button2 = () => null;\n"}, expect=[("duplicate-component", M)], rc=0)
+case("duplicate-component-snake", {"app/utils.py": "x = 1\n"}, {"app/utils_v2.py": "x = 2\n"}, expect=[("duplicate-component", M)])
+case("duplicate-component-same-name", {"src/components/Modal.tsx": "export const Modal = () => null;\n"},
+     {"src/features/checkout/Modal.tsx": "export const Modal = () => null;\n"}, expect=[("duplicate-component", M)])
+case("duplicate-component-ok", {"src/components/Button.tsx": "x\n", "app/a/page.tsx": "x\n", "src/oauth.py": "x\n"},
+     {"app/b/page.tsx": "x\n", "src/components/ButtonGroup.tsx": "x\n", "src/http2.py": "x\n", "src/renew.py": "x\n",
+      "src/components/Index.tsx": "x\n"}, absent=("duplicate-component",))
+case("error-path-untested", {"src/api.js": "export async function get() { return 1; }\n"},
+     {"src/api.js": "export async function get() {\n  const r = await fetch(u);\n  if (!r.ok) throw new Error('HTTP ' + r.status);\n  return r.json();\n}\n"},
+     expect=[("error-path-untested", M)], rc=0)
+case("error-path-tested-ok", {"src/api.js": "export async function get() { return 1; }\n", "tests/api.test.js": JS_TEST},
+     {"src/api.js": "export async function get() {\n  throw new Error('x');\n}\n", "tests/api.test.js": JS_TEST + "test('b', () => { expect(() => get()).toThrow(); });\n"},
+     absent=("error-path-untested",))
+case("error-path-comment-ok", R, {"src/a.py": "# we raise on bad input elsewhere\nx = 1\n"}, absent=("error-path-untested",))
+case("test-without-assertions", R, {"tests/test_job.py": "def test_job():\n    print(run_job())\n",
+                                    "tests/job.test.js": "test('job', () => { console.log(run()); });\n"},
+     expect=[("test-without-assertions", M)], rc=0)
+case("test-with-assertions-ok", R, {"tests/test_job.py": "import pytest\ndef test_job():\n    with pytest.raises(ValueError):\n        run_job()\n",
+                                    "tests/conftest.py": "import pytest\n@pytest.fixture\ndef db():\n    return 1\n",
+                                    "tests/AppTests.cs": "[Fact]\npublic void Works() { Assert.Equal(1, f()); }\n",
+                                    "tests/a_test.go": "func TestA(t *testing.T) {\n  if f() != 1 { t.Fatalf(\"bad\") }\n}\n"},
+     absent=("test-without-assertions",))
+
 # --- staged mode and base-ref mode
 d = repo("staged", {"src/a.py": "x = 1\n"})
 write(d, {"src/a.py": "try:\n    x = 1\nexcept Exception:\n    pass\n"})

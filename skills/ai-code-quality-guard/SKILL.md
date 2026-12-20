@@ -1,6 +1,6 @@
 ---
 name: ai-code-quality-guard
-description: On-demand manual for AI-assisted coding in any language, OS or agent tool. Counters the mistakes and biases agents repeat - unproven "done" claims, bending tests, fake data and silent fallbacks, scope creep, wrong shell or package manager, outdated or invented APIs and packages, popularity/provider-default library choices, adding code where deleting is the fix, over-engineering, quadratic loops and per-item I/O, guess-and-patch debugging, destructive commands. Use for features, bug fixes, refactors, migrations, dependency or library choices, performance work ("slow", "optimize"), failing tests or builds, reviews of AI-written code, explaining or teaching code, before commit/push/PR, and when setting up team guardrails (always-on rules, hooks, CI). Actions - plan, verify, debug, optimize, review, explain (teach), setup.
+description: On-demand manual for AI-assisted coding in any language, OS or agent tool. Counters the mistakes and biases agents repeat - unproven "done" claims, shallow testing (error paths, callers, no real run), bending tests, fake data and silent fallbacks, scope creep, regenerating files or changing shared components for one caller, unclean or inconsistent code, wrong shell or package manager, outdated or invented APIs and packages, popularity-driven library choices, over-engineering, quadratic loops, guess-and-patch debugging, destructive commands, and lost context between sessions or agents. Use for features, bug fixes, refactors, shared components, dependency choices, performance work, failing tests, reviews of AI-written code, explaining code, before commit/PR, pausing, handing over or resuming work ("continue where we left off"), and setting up team guardrails. Actions - plan, verify, debug, optimize, review, explain (teach), handoff, setup.
 ---
 
 # AI Code Quality Guard
@@ -19,7 +19,11 @@ The always-on short version of these rules is `core/ai-code-quality-core.md` (in
 9. **Data size.** Code you write or change must fit its data size. For loops over data that can grow: no I/O, query or linear search per item; batch, use a set/map, stream unbounded input. Fine to keep simple O(n²) when n is small and known - say so. No cache without a measurement and an invalidation story. Detail: [references/performance.md](references/performance.md).
 10. **Debugging reset.** One hypothesis at a time, smallest experiment. After 2 failed fixes on the same bug: revert speculative edits, re-read the error from scratch, list competing hypotheses; after a 3rd failure stop and report [fix success decays fast with repeated attempts].
 11. **No suppression to get green.** No `eslint-disable`, `@ts-ignore`, `as any`, `# type: ignore`, `noqa`, `//nolint`, `#[allow]`, `@SuppressWarnings`, `#pragma warning disable`, `# nosec`, `#checkov:skip`, TLS verification off, lowered thresholds. Fix the cause, or mark one justified line `qg-allow: <reason>`.
-12. **Honest report.** Claims match evidence: say "tests pass" only for a run in this session and quote the summary line; list what you did not run and why. A "pre-existing" failure needs proof from the base commit. Verify as much as the change needs - no ritual re-checks.
+12. **Honest report.** Claims match evidence: say "tests pass" only for a run in this session and quote the summary line; list what you did not run or test and why. A "pre-existing" failure needs proof from the base commit. Verify as much as the change needs - no ritual re-checks.
+13. **Edit, don't regenerate; extend shared code.** Re-read a file right before changing it (others and other agents change files) and edit the lines the task needs; don't rewrite an existing file to change part of it. Before changing shared code (export, component, style, schema, base class), find its usages (grep/LSP, also string uses) and prefer, in order: use as-is -> compose at the call site -> add an optional prop/variant whose default keeps today's behaviour -> change behaviour only when asked, then keep every caller working (update them in the same change). No `!important`/specificity escalation, no `Button2`/`*V2` copies, no patched vendor code [other callers break silently]. Detail: [references/shared-code-and-clean-code.md](references/shared-code-and-clean-code.md).
+14. **Clean = consistent with the repo.** Copy the nearest sibling's naming, structure, error/logging and test style. Run the repo's configured formatter/linter on changed files and revert reformatting of lines you didn't touch. No commented-out code, leftover debug output, ownerless TODOs or comments that restate code; comments say why [readability is the largest AI-vs-human gap in review data].
+15. **Test thoroughly, proportionally.** Cover what changed as users hit it: every changed branch incl. error paths, the callers of changed symbols, the full (or affected) suite, and one real run of the shipped entry point (CLI/endpoint/page) incl. one failure. Prove tests bite (red -> green, or break the changed line once). Scale up on risk triggers (shared/public symbol, money/auth/data/migration/concurrency, UI); no test bloat that repeats existing tests. List what you did not test [agents miss >80% of error paths; "targeted tests pass" hides suite failures]. Detail: [references/test-plan.md](references/test-plan.md).
+16. **Handoff and project knowledge.** Before stopping with unfinished work, compacting or switching agent/person: rewrite `docs/agent/handoff/<branch>.md` in place (template in [actions/handoff.md](actions/handoff.md)). When resuming: read it plus `git log`/`git status` and run its verify command before trusting anything marked done. Record only what code and git can't tell (non-standard commands, decisions + why, pitfalls with an anchor) in repo docs, one fact in one place; rewrite stale lines, don't append; team facts never only in personal/auto memory.
 
 ## 2. Triage
 - **Question / explanation** -> answer from the code; no edits or new files; offer the fix.
@@ -37,6 +41,7 @@ Pick by the user's words (an argument like `review` or `teach` also selects). Re
 | "Slow", "optimize", "too much memory", timeouts, big data, perf regression | [actions/optimize.md](actions/optimize.md) |
 | Review a diff/PR/branch, check AI-written code | [actions/review.md](actions/review.md) |
 | "Explain", "why", onboarding; `teach` modifier combines with any action | [actions/explain.md](actions/explain.md) |
+| Pause, hand over to another agent/person, "continue where we left off", resume a branch, before compaction, record a decision/pitfall | [actions/handoff.md](actions/handoff.md) |
 | Team guardrails: always-on rules, hooks, CI, instruction files | [actions/setup.md](actions/setup.md) |
 
 Shell/file/git housekeeping (delete, move, clean, reset) has no action file: apply rule 2 directly.
@@ -55,17 +60,24 @@ Shell/file/git housekeeping (delete, move, clean, reset) has no action file: app
 | "That failure is pre-existing / flaky" | Prove it on the base commit or rerun N times |
 | "You're absolutely right" | Check the claim against code/output first |
 | A subagent/tool says it succeeded | Inspect the diff/output yourself |
+| "I'll rewrite this file cleanly" | Targeted edits; keep what you weren't asked to change |
+| "I'll tweak the shared Button for this page" | Find usages; add an optional variant or style locally |
+| "`!important` fixes it" / "I'll make Button2" | Fix ordering/specificity or extend the original |
+| "The new test passes, done" | Full suite + callers + error path + one real run |
+| "The handoff says it's done" | Run its verify command first |
 
 ## 5. Report template (end of a change)
 ```
 Changed: <file - one line each>
 Verified: `<command>` -> <summary line>, exit <code>     (or: not run, because ...)
-Not verified / assumptions: <...>
+Callers checked: <symbol -> n usages, how>    Real run: <entry point + input -> result>
+Not tested / assumptions: <...>
 Noticed, not changed: <...>
+Handoff: updated <path> | deleted | not needed
 ```
 
 ## 6. References (read only the one you need)
-[decision-biases](references/decision-biases.md) · [performance](references/performance.md) · [languages/](references/languages/README.md) (per-language rules, unfamiliar-language strategy, domains) · [testing-integrity](references/testing-integrity.md) · [error-handling](references/error-handling.md) · [security](references/security.md) · [edge-cases](references/edge-cases.md) · [frontend](references/frontend.md) · [production-readiness](references/production-readiness.md) · [review-ai-diff](references/review-ai-diff.md)
+[decision-biases](references/decision-biases.md) · [test-plan](references/test-plan.md) · [shared-code-and-clean-code](references/shared-code-and-clean-code.md) · [performance](references/performance.md) · [languages/](references/languages/README.md) (per-language rules, unfamiliar-language strategy, domains) · [testing-integrity](references/testing-integrity.md) · [error-handling](references/error-handling.md) · [security](references/security.md) · [edge-cases](references/edge-cases.md) · [frontend](references/frontend.md) · [production-readiness](references/production-readiness.md) · [review-ai-diff](references/review-ai-diff.md)
 
 ## 7. Enforcement - prompt rules are not guarantees
-Instructions are followed most of the time, not always. Guarantees come from `hooks/block_destructive.py` (blocks destructive shell commands; bash/PowerShell/cmd), `hooks/stop_quality_gate.py` (refuses "done" while tests fail or the diff has HIGH red flags), `scripts/scan_diff.py` in CI, and branch protection. `hooks/session_context.py` (optional, Claude Code SessionStart) injects detected OS/shell/package manager/test commands. Adapters per tool: `adapters/`; `actions/setup.md` installs them and proves they fire. Scripts need Python 3.8+ and git; paths are relative to this file.
+Instructions are followed most of the time, not always. Guarantees come from `hooks/block_destructive.py` (blocks destructive shell commands; bash/PowerShell/cmd), `hooks/stop_quality_gate.py` (refuses "done" while tests fail or the diff has HIGH red flags), `scripts/scan_diff.py` in CI, and branch protection. `hooks/session_context.py` (Claude Code SessionStart) injects the core, detected OS/shell/package manager/test commands and the current branch's handoff note (with a staleness warning); `hooks/pre_compact.py` (PreCompact) tells the compaction summary what to keep; `QG_HANDOFF=1` makes the Stop gate nudge once for a missing/stale handoff note. Adapters per tool: `adapters/`; `actions/setup.md` installs them and proves they fire. Scripts need Python 3.8+ and git; paths are relative to this file.

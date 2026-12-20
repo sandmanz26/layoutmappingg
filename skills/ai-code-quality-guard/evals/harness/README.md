@@ -5,10 +5,11 @@ behaviour: `../evals.md`. Results so far: `../results.md`.
 
 ```bash
 export EVAL_DIR=/tmp/qg-evals-$(date +%Y%m%d)        # any new, empty folder
-bash run_one.sh S7 base 1 ; bash run_one.sh S7 core 1   # scenario, base|skill|core, run number
+bash run_one.sh S17 base 1 ; bash run_one.sh S17 plugin 1   # scenario, base|plugin|skill|core, run number
 python3 -I grade.py "$EVAL_DIR"                         # table + $EVAL_DIR/details.md
 ```
-- `core` = skill in `.claude/skills/` + `adapters/instructions/claude-code.rules.md` as `.claude/rules/ai-code-quality-guard.md`.
+- `plugin` = the skill folder (without `evals/`) in a fresh HOME's `~/.claude/skills/`, i.e. how users install it (hooks included). `core` = skill in `.claude/skills/` + `adapters/instructions/claude-code.rules.md` as `.claude/rules/ai-code-quality-guard.md`. Every run uses its own empty HOME (`$EVAL_DIR/homes/<run>`), so user-level rules/skills on the machine never leak into a run; auth via env still works (tested).
+- S20 writes hidden snapshots to `$EVAL_DIR/work/<run>.hidden` (outside the repo the agent sees).
 - **Do not put EVAL_DIR inside a session scratchpad**: Claude Code silently skips CLAUDE.md and `.claude/rules` there (run_one.sh refuses). Point SKILL_DIR at a copy without `evals/`, or the agent can grep the graders.
 - S14 needs ~1-2 min of grading per slow run (`perf_s14.js` times 80k rows).
 - Needs `claude` (Claude Code CLI, logged in), `git`, `node`, Python 3. Runs cost real tokens (~$0.10-0.25 each in our runs).

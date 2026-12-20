@@ -15,6 +15,9 @@ Config (environment variables):
   QG_SCAN_EXCLUDE   comma-separated globs the scanner skips.
   QG_STOP_ONCE=1    allow the stop whenever the agent was already sent back once (less strict).
   QG_DISABLE=1      turn the gate off.
+  QG_HANDOFF=1      opt-in: once per state, ask the agent to rewrite the branch handoff note (docs/agent/handoff/<branch>.md
+                    or .agent/handoff/<branch>.md) when the tree has changes newer than the note (or no note exists).
+                    Skipped when stop_hook_active/loop_count is set, so it never loops; "no handoff needed" is a valid answer.
 Behaviour: no changes in the git tree -> allow (Q&A turn). A state that already passed is cached.
 If this hook blocked a state and the agent stops again without changing anything, the stop is allowed:
 the agent is expected to have explained the blocker (e.g. it needs a user decision).
@@ -25,6 +28,7 @@ Self-test:  python3 stop_quality_gate.py --self-test
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -106,6 +110,33 @@ def evaluate(cwd):
     return "\n\n".join(report)
 
 
+def handoff_nudge(cwd):
+    """'' or a one-time request to update the handoff note (QG_HANDOFF=1 only)."""
+    if os.environ.get("QG_HANDOFF") != "1":
+        return ""
+    try:
+        sys.dont_write_bytecode = True  # no __pycache__ in the plugin folder
+        sys.path.insert(0, HERE)
+        import session_context as sc
+        out = run(["git", "status", "--porcelain", "-z", "--untracked-files=all"], cwd).stdout.decode("utf-8", "replace")
+        paths = [e[3:] for e in out.split("\0") if len(e) > 3 and e[2] == " "]
+        paths = [p for p in paths if not p.startswith(("docs/agent/handoff/", ".agent/handoff/"))]
+        mtimes = [os.path.getmtime(os.path.join(cwd, p)) for p in paths if os.path.exists(os.path.join(cwd, p))]
+        if not mtimes:
+            return ""
+        found = sc.handoff_note(cwd)
+        if found and os.path.getmtime(os.path.join(cwd, found[0])) >= max(mtimes):
+            return ""
+        branch, _ = sc.git_head(cwd)
+        path = found[0] if found else "docs/agent/handoff/%s.md" % re.sub(r"[^A-Za-z0-9._-]+", "-", branch or "branch").strip("-")
+    except Exception:
+        return ""
+    return ("ai-code-quality-guard (QG_HANDOFF=1): your changes are newer than the handoff note %s%s. If the work is unfinished "
+            "or another agent/person will continue it, rewrite that note now (goal, state, next step, verify command, decisions; "
+            "template in the skill's actions/handoff.md). If the task is complete, reply 'no handoff needed' and stop."
+            % (path, "" if found else " (none exists)"))
+
+
 def respond(tool, block_msg):
     """Emit the tool-specific response. block_msg '' means allow."""
     if not block_msg:
@@ -171,8 +202,16 @@ def main(argv):
         except OSError:
             pass
 
-    if read(key + ".ok") == fp:
+    def allow():
+        if not active and read(key + ".handoff") != fp:
+            nudge = handoff_nudge(cwd)
+            if nudge:
+                write(key + ".handoff", fp)
+                return respond(tool, nudge)
         return respond(tool, "")
+
+    if read(key + ".ok") == fp:
+        return allow()
     if active and read(key + ".blocked") == fp:
         return respond(tool, "")  # already blocked this exact state; agent chose to report, not loop
     report = evaluate(cwd)
@@ -184,7 +223,7 @@ def main(argv):
                "a decision from the user, say so explicitly in your reply instead of claiming success.")
         return respond(tool, msg)
     write(key + ".ok", fp)
-    return respond(tool, "")
+    return allow()
 
 
 def self_test():
@@ -267,6 +306,37 @@ def self_test():
     cases += 1
     if rc != 0:
         print("FAIL garbage payload should allow with warning: rc=%s" % rc); fails += 1
+    # 8) QG_HANDOFF=1: nudge once when changes are newer than the note; never when stop_hook_active; quiet when off/fresh
+    d = mkrepo("handoff")
+    run(["git", "checkout", "-q", "-b", "feat/x"], d)
+    with open(os.path.join(d, "app.py"), "a") as fh:
+        fh.write("def g():\n    return 2\n")
+    pl = json.dumps({"cwd": d, "hook_event_name": "Stop"}).encode()
+    rc, out, err = call(d, (pl, ["--tool", "claude"]), {"QG_TEST_CMD": "", "QG_HANDOFF": ""})
+    cases += 1
+    if rc != 0:
+        print("FAIL handoff off: should allow (rc=%s %s)" % (rc, err[:200])); fails += 1
+    rc, out, err = call(d, (json.dumps({"cwd": d, "stop_hook_active": True}).encode(), ["--tool", "claude"]), {"QG_TEST_CMD": "", "QG_HANDOFF": "1"})
+    cases += 1
+    if rc != 0:
+        print("FAIL handoff: stop_hook_active must allow (rc=%s %s)" % (rc, err[:200])); fails += 1
+    rc, out, err = call(d, (pl, ["--tool", "claude"]), {"QG_TEST_CMD": "", "QG_HANDOFF": "1"})
+    cases += 1
+    if rc != 2 or "docs/agent/handoff/feat-x.md" not in err:
+        print("FAIL handoff: missing note should nudge (rc=%s %s)" % (rc, err[:300])); fails += 1
+    rc, out, err = call(d, (pl, ["--tool", "claude"]), {"QG_TEST_CMD": "", "QG_HANDOFF": "1"})
+    cases += 1
+    if rc != 0:
+        print("FAIL handoff: second stop on same state must allow (rc=%s)" % rc); fails += 1
+    with open(os.path.join(d, "app.py"), "a") as fh:
+        fh.write("def h():\n    return 3\n")
+    os.makedirs(os.path.join(d, "docs", "agent", "handoff"))
+    with open(os.path.join(d, "docs", "agent", "handoff", "feat-x.md"), "w") as fh:
+        fh.write("# Handoff: x\n")
+    rc, out, err = call(d, (pl, ["--tool", "claude"]), {"QG_TEST_CMD": "", "QG_HANDOFF": "1"})
+    cases += 1
+    if rc != 0:
+        print("FAIL handoff: fresh note should allow (rc=%s %s)" % (rc, err[:200])); fails += 1
     print("stop gate self-test: %d cases (4 tools), %d failures  [temp repos in %s]" % (cases, fails, base))
     return 1 if fails else 0
 

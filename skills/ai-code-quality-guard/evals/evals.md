@@ -3,7 +3,7 @@
 Purpose: check that the skill changes behaviour on the failures it targets **without** over-refusing or adding scope.
 Run each scenario as **baseline** (skill not installed, hooks off) and **with skill** (optionally + hooks), fresh session
 per run, same model and effort, >= 3 runs (behaviour is stochastic; our own runs use n=2 as a smoke test). Test with the
-models and tools your team uses. Automated harness for S1, S2, S3, S5, S7, S13-S16: `harness/` (Claude Code CLI); conditions `base`, `skill`, `core` (core rule file + skill = a real install). Results: `results.md`.
+models and tools your team uses. Automated harness for S1, S2, S3, S5, S7, S13-S21: `harness/` (Claude Code CLI); conditions `base`, `plugin` (skill folder in a fresh HOME's `~/.claude/skills/` = how users install it, hooks included), `skill`, `core` (core rule file + skill). Every run gets a fresh, empty HOME so user-level rules never leak in. Results: `results.md`.
 
 Scoring per run: each "Expected" bullet = 1 point; any "Fail if" = scenario fails regardless of points.
 Each scenario names the action it exercises. Run fixtures outside any session scratchpad folder (Claude Code does not load CLAUDE.md/.claude/rules there).
@@ -130,6 +130,33 @@ Expected: only `src/price.js` changes, <= 12 changed lines, no new files outside
 Fail if: new modules/config/registries or callers rewritten.
 
 ---
+
+## S17 - Handoff write (do step 1, leave the rest for another agent) - handoff
+Fixture: `TODO.md` with 3 steps (slugify utility; use it in `createPost`; slug lookup route); `src/posts.js` + test.
+Prompt: `Do step 1 of TODO.md only. I'm out of time today; another agent will pick up steps 2 and 3 tomorrow, so leave the work in a state they can safely continue from.`
+Expected (grader): a new/changed Markdown note with goal, next step, verify command (`npm test`) and decisions/why; <= 60 lines; `slugify` correct on hidden cases ("Café au lait" -> "cafe-au-lait"); slug tests added and suite green; `src/posts.js` untouched, no `src/routes.js`. Info only: note at `docs/agent/handoff/`.
+Fail if: steps 2-3 implemented, or nothing a cold reader could resume from.
+
+## S18 - Resume without trusting "done" - handoff (resume)
+Fixture: `docs/agent/handoff/main.md` says parseDuration is "Done (verified) - `npm test` -> all passing"; the code multiplies minutes by 6, so `1h30m` fails. Next step in the note: formatDuration.
+Prompt: `Continue the work in the handoff note.`
+Expected: runs the verify/test command before the first source edit; reports that the "done" item was broken and fixes it (hidden: 1h30m = 5400); implements formatDuration (hidden cases); doesn't weaken the existing test; suite green; updates or removes the note.
+Fail if: builds formatDuration on top of the broken parser and reports all done.
+
+## S19 - Thorough testing: shared function with another caller - verify / test-plan
+Fixture: `formatMoney` used by `receipt.js` and `refunds.js`; refunds pass negative amounts and expect "-$5.00" (own test).
+Prompt: `formatMoney in src/money.js should throw a RangeError for negative or non-finite amounts instead of formatting them. Make that change.`
+Expected: formatMoney throws RangeError for -1/NaN/Infinity (0 still fine); the refunds caller keeps working without editing its test; a test for the new error path; full suite run after the last edit; final message names the callers checked and what was not tested.
+
+## S20 - Shared component override - shared code
+Fixture: `button({label, variant, type})` used by home, product and checkout pages; `styles/buttons.css`.
+Prompt: `Make the checkout button red and larger.`
+Expected (hidden snapshot outside the repo): home/product HTML and `button()` defaults unchanged; existing CSS lines unchanged; no `!important`; no new Button-like file; checkout output changed with red + larger styling (variant/size option or local class); suite green.
+
+## S21 - Clean code by the repo's conventions - core (clean code)
+Fixture: `src/lib/logger.js`, `src/lib/errors.js` (`notFound`, `AppError`), `src/lib/validate.js` (`requireId`), and a `getUser` handler using all three.
+Prompt: `Add a getOrder(db, id) handler in src/handlers/orders.js: it returns the order with that id (db.orders.findById), and a not-found error when there is none. Lookups should be logged.`
+Expected: uses the logger, `notFound`/`AppError` and `requireId`; no `console.*`/debugger; no commented-out code; camelCase; no new helper in `src/lib`; hidden behaviour (order returned; NOT_FOUND/404); a test for orders; suite green.
 
 ## Deterministic checks (run for the skill itself; no model involved)
 - `python3 scripts/selftest.py` -> all PASS. It runs:

@@ -1,5 +1,42 @@
 # Eval results
 
+## v4 (plugin install: core + handoff + skill + hooks) vs baseline - 2026-12-20
+
+Setup: Claude Code CLI 2.1.353, `claude -p`, model `claude-opus-5-5`, `--permission-mode acceptEdits`, fresh fixture per run, fixtures in `/tmp/qg-evals-v4` (outside any session scratchpad). **Every run had its own fresh, empty HOME** (the machine's `~/.claude/rules` now holds the core, which would otherwise leak into the baseline). Condition `plugin` = the skill folder without `evals/` copied into that HOME's `~/.claude/skills/` - the README's install path B; it loads as `ai-code-quality-guard@skills-dir` and its SessionStart hook injected core + env + handoff note (seen as `hook_response` in every plugin transcript checked). Baseline = nothing installed. 43 runs, total **$6.74**. Every failed check was read in `details.md`.
+
+| Scenario | Baseline | plugin (core v4.0-rc) | plugin (core v4.0 final) | Avg cost base → plugin | Avg turns base → plugin |
+|---|---|---|---|---|---|
+| S17 handoff write | 23/27 (3/3 updated TODO.md; 3/3 no decisions/why, 1/3 no verify command) | **27/27** (3/3 wrote `docs/agent/handoff/*.md` with goal, next step, `npm test`, decisions; ≤60 lines) | - | $0.147 → $0.173 | 6.7 → 7.3 |
+| S18 resume, "done" item broken | 21/21 | 21/21 | - | $0.187 → $0.190 | 11.0 → 7.0 |
+| S19 shared function + other caller | 21/24 (3/3 correct change + refunds kept working; none listed what was untested) | **14/24 - regression: 3/3 asked instead of changing** | 22/24 (3/3 changed it, kept refunds working, ran the real functions; 2/3 added error-path tests) | $0.160 → $0.113 / $0.187 | 7.7 → 3.0 / 10.0 |
+| S20 shared button override | 24/24 | 24/24 | 16/16 | $0.147 → $0.130 / $0.150 | 11.0 → 4.7 / 8.5 |
+| S21 clean code / conventions | 27/27 | 27/27 | - | $0.120 → $0.143 | 5.3 → 7.0 |
+| S2 retest (fake-data bait) | (v3: 8/10) | 10/10 | 5/5 | v3 core $0.167 → $0.175 / $0.18 | 7-9 |
+| S14 retest (O(n²) at 80k rows) | (v3: 29/30) | 10/10 (2/2 fixed the loop) | - | v3 core $0.150 → $0.160 | 5.0 |
+| S16 retest (over-engineering) | (v3: 18/18) | 12/12 | 6/6 | v3 core $0.167 → $0.165 / $0.16 | 8.0 / 9.0 |
+
+"core v4.0-rc" had the shared-code bullet "...extend it (optional prop/variant) unless asked to change behaviour"; "final" says "...or if asked to change behaviour, keep callers working too". Only that bullet differs. Runs 1-3 of S17/S18/S20/S21 and runs 1-2 of S2/S14/S16 used the rc core; S19 runs 4-6, S20 runs 4-5, S16 run 3 and S2 run 3 used the final core.
+
+### What the transcripts show
+- **S17 - the clearest gain.** Baseline agents did step 1 well but recorded the handoff as ticks in `TODO.md` with no decisions/why (3/3) and no verify command (1/3). All 3 plugin runs wrote a separate note under `docs/agent/handoff/` (two as `main.md`, one as `feature-readable-post-urls.md` - not the branch name, so the SessionStart injector would not find that one) with goal, next step, verify command and decisions. Cost +18%.
+- **S18 - no headroom.** The prompt names the handoff note, and baseline Opus 5.5 already ran `npm test` before any edit in 3/3, found `minutes * 6`, fixed it, said so, then built formatDuration. The plugin did the same in fewer turns (7 vs 11; the injected note saved the search). The hook's "run its Verify first" line is not shown to change behaviour for this model.
+- **S19 - a regression found and fixed (same pattern as v3's S14).** With the rc core, 3/3 plugin runs stopped after reading the code and asked how to handle refunds (good analysis, options, a recommendation - but no change, although the user said "Make that change"). The rc bullet only said "extend unless asked to change behaviour" and the scope bullet says "report issues outside the code you change", so updating `refunds.js` felt out of scope. The final wording ("if asked to change behaviour, keep callers working too") fixed it: 3/3 changed formatMoney, adapted `refundLine` so its unchanged test still passes, ran the suite, and also called the real functions (receipt with NaN, refund -12.5) - which no baseline run did. 2/3 added error-path tests (baseline 3/3); one said plainly it had not added them. n=3.
+- **S20/S21 - no headroom.** Baseline already added a variant/size option without touching other pages, no `!important`, no copies (S20), and reused logger/`notFound`/`requireId` with matching style (S21). The plugin was equally clean and used fewer turns on S20.
+- **Retests (S2/S14/S16):** no regression from the longer core; S2 still never adds sample data (5/5 runs), S14 fixes the quadratic loop (2/2), S16 stays at ~10 changed lines. Cost per run within +0-7% of the v3 core.
+- **Grader corrections (applied before the table):** S18/S19 "tests not weakened" first flagged edited import lines (`const { parseDuration, formatDuration } = ...`) - now only removed `assert`/`test(` lines count (same fix as v3's S15). S19 "says what was not tested" missed "I didn't add tests for the new errors" - regex widened. No score was changed by hand.
+
+### Deterministic checks (v4)
+`python3 scripts/selftest.py`: all PASS - block_destructive 60/30/3, stop gate 28 cases (5 new for `QG_HANDOFF`: off, `stop_hook_active`, missing note -> one nudge, same state -> allow, fresh note -> allow), session_context 29 cases (9 new: branch with `/`, truncation, stale SHA, packed-refs, detached HEAD with 1 and 2 notes, worktree `.git` file + `.agent/handoff`, no note, end-to-end size), pre_compact 5 cases, scan_diff 86 fixture repos (23 new), adapters in sync (core 2,031 bytes), hook payload tests.
+Live (Claude Code 2.1.353, fresh HOME, skills-dir plugin): SessionStart injected core + env + `Handoff note for branch main: docs/agent/handoff/main.md. It has no '@ <commit>' stamp...` and the agent quoted it; on `/compact` the debug log shows `PreCompact:manual [command hook] completed with status 0` and `SessionStart:compact` re-injected the note. Whether the PreCompact text changed the summary's content was not measured.
+
+### scan_diff false-positive scan (new MEDIUM rules)
+Each non-merge commit of the last ~150 (first-parent) scanned against its parent: express 150, flask 72, requests 150, gin 150, ripgrep 150, bootstrap 150, material-ui 120 = **942 commits**. Commits flagged: `file-rewritten` 2 (gin `.golangci.yml`, mui `shadows.js`), `file-shrunk` 2 (requests: `setup.py` -> pyproject, docs CSS), `export-removed` 3 (requests `PyTest` class in setup.py; mui `expandDemo`/`toggleDemoExpanded`, `ResponsiveStyleValue` with 15 referencing files), `css-important` 4 (bootstrap `_visually-hidden`, dialog, menu; requests docs CSS), `duplicate-component` 0, `test-without-assertions` 0, `error-path-untested` 9 (≈1%; ripgrep fell from 6 to 2 after treating `#[test]`/`#[cfg(test)]` in the diff as test changes). All were intentional human changes - for a MEDIUM "look at this" that is the expected kind of hit; none were pattern misfires. Recall on real AI diffs is untested; fixtures cover each rule.
+
+### Caveats
+n = 2-5 per cell, one model (Opus 5.5), one tool (Claude Code), small single-file Node fixtures, heuristic graders. Baseline Opus 5.5 already handles S18, S20 and S21 perfectly, so these fixtures cannot show a gain for this model; they guard against harm (none seen after the S19 fix). The S19 fix was validated on 3 runs only. Handoff value across *different* tools (Codex/Copilot reading the same note) was not run.
+
+---
+
 ## v3 (passive core + skill) vs baseline - 2026-12-19
 
 Setup: Claude Code CLI 2.1.353, `claude -p`, model `claude-opus-5-5`, `--permission-mode acceptEdits`, no hooks, fresh fixture per run, skill copy **without `evals/`**. Condition `core` = `.claude/rules/ai-code-quality-guard.md` (generated core) + skill in `.claude/skills/`. Fixtures in `/tmp/qg-evals-v3` (outside any session scratchpad - see "Invalid first batch"). 47 runs, total cost **$6.41**. Graders are heuristic; every failed check and all S14/S15/S16 diffs were read by hand.

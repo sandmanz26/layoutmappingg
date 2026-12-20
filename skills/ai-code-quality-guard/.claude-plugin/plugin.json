@@ -1,0 +1,10 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "ai-code-quality-guard",
+  "version": "3.1.0",
+  "description": "Makes AI coding agents work better in any language: an always-on core of 12 defaults (injected at session start and after compaction), an on-demand skill (plan, verify, debug, optimize, review, explain/teach, setup) and a hook that blocks destructive shell commands.",
+  "author": { "name": "sandmanz26" },
+  "repository": "https://github.com/sandmanz26/layoutmappingg",
+  "keywords": ["code-quality", "testing", "bias", "performance", "safety", "hooks"],
+  "skills": ["./"]
+}

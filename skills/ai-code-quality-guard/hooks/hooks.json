@@ -1,0 +1,29 @@
+{
+  "description": "ai-code-quality-guard: inject the always-on core + detected environment at session start/clear/compact; block destructive shell commands.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_context.py\" --with-core",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/block_destructive.py\" --tool claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

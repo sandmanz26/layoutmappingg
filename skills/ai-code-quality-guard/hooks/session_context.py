@@ -9,9 +9,12 @@ when the hook matcher includes `compact`.
   settings.json:  "SessionStart": [{"matcher": "startup|resume|clear|compact",
                      "hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/ai-code-quality-guard/hooks/session_context.py\"", "timeout": 10}]}]
 
-Usage: session_context.py [--plain] [--dir PATH] [--self-test]
-  default   read the hook payload (JSON) on stdin, print {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ...}}
-  --plain   print the summary as plain text (other tools, or to see what the agent gets)
+Usage: session_context.py [--with-core] [--plain] [--dir PATH] [--self-test]
+  default      read the hook payload (JSON) on stdin, print {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ...}}
+  --with-core  also prepend core/ai-code-quality-core.md (the always-on defaults). This is how the plugin makes the
+               core passive. Skipped when ~/.claude/rules or <project>/.claude/rules already has
+               ai-code-quality-guard.md (no double load), or when the environment sets QG_CORE=0.
+  --plain      print the summary as plain text (other tools, or to see what the agent gets)
 It never blocks a session: any error -> exit 0 with no output. Reads files only; runs no commands.
 """
 import json
@@ -302,10 +305,59 @@ def self_test():
                 fails.append("hook did not use payload cwd: %r" % hso["additionalContext"])
         except Exception as e:
             fails.append("bad hook JSON for %r: %s %r" % (data[:20], e, p.stdout[:200]))
+    # --with-core: core is prepended; skipped when a rules file already carries it or QG_CORE=0
+    n_core = 0
+    fake_home = os.path.join(base, "home-empty")
+    os.makedirs(fake_home)
+    core = core_text(os.path.join(base, "go"), home=fake_home)
+    n_core += 1
+    if "AI code quality defaults" not in core:
+        fails.append("core_text did not return the core file")
+    proj = mk("has-rule", {".claude/rules/" + RULE_NAME: "x"})
+    n_core += 1
+    if core_text(proj, home=fake_home):
+        fails.append("core sent although project .claude/rules has it")
+    home_rule = os.path.join(base, "home-rule")
+    os.makedirs(os.path.join(home_rule, ".claude", "rules"))
+    open(os.path.join(home_rule, ".claude", "rules", RULE_NAME), "w").close()
+    n_core += 1
+    if core_text(os.path.join(base, "go"), home=home_rule):
+        fails.append("core sent although ~/.claude/rules has it")
+    env = dict(os.environ, HOME=fake_home, USERPROFILE=fake_home)
+    for qg_core, want_core in (("1", True), ("0", False)):
+        env["QG_CORE"] = qg_core
+        p = subprocess.run([sys.executable, os.path.abspath(__file__), "--with-core"], input=payload.encode(),
+                           capture_output=True, cwd=base, env=env)
+        n_core += 1
+        try:
+            ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+            if ("AI code quality defaults" in ctx) != want_core or "go test" not in ctx or len(ctx) > 9000:
+                fails.append("--with-core QG_CORE=%s gave %r" % (qg_core, ctx[:120]))
+        except Exception as e:
+            fails.append("--with-core bad JSON: %s %r" % (e, p.stdout[:200]))
     for f in fails:
         print("FAIL", f)
-    print("session_context self-test: %d cases, %d failures  [%s]" % (len(cases) + 5, len(fails), base))
+    print("session_context self-test: %d cases, %d failures  [%s]" % (len(cases) + 5 + n_core, len(fails), base))
     return 1 if fails else 0
+
+
+CORE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core", "ai-code-quality-core.md")
+RULE_NAME = "ai-code-quality-guard.md"
+
+
+def core_text(root, home=None):
+    """The always-on core, unless a rules file already loads it (avoid sending it twice) or QG_CORE=0."""
+    if os.environ.get("QG_CORE", "1") == "0":
+        return ""
+    home = home or os.path.expanduser("~")
+    for rules_dir in (os.path.join(home, ".claude", "rules"), os.path.join(root, ".claude", "rules")):
+        if os.path.isfile(os.path.join(rules_dir, RULE_NAME)):
+            return ""
+    try:
+        with open(CORE_FILE, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""  # core missing: still send the environment summary
 
 
 def main(argv):
@@ -327,6 +379,9 @@ def main(argv):
             pass  # malformed payload: fall back to the process cwd (this hook must never block a session)
     root = os.path.abspath(root) if root else find_root(cwd)
     text = summary(root)
+    if "--with-core" in argv:
+        core = core_text(root)
+        text = core + "\n\n" + text if core else text
     if plain:
         print(text)
     else:

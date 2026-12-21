@@ -167,7 +167,33 @@ Angka "stack yang disarankan" adalah ilustrasi: $200–300 untuk reviewer murah 
 
 ## Hasil uji head-to-head
 
-Hasil uji langsung antara plugin kami dan pesaing dicatat di [`skills/ai-code-quality-guard/evals/competitors.md`](../skills/ai-code-quality-guard/evals/competitors.md). Koordinator akan mengisi angkanya setelah run selesai. Desain yang direncanakan ada dua. **Uji live** memakai harness yang sama dengan `evals/results.md` (`claude -p`, Opus 5.5, HOME baru per run) dengan arm baseline, plugin kami, Karpathy CLAUDE.md (slot selalu-aktif dengan ukuran setara), dan superpowers (versi SHA yang di-pin), pada skenario yang pernah menunjukkan selisih (S2, S14, S17, S19) plus skenario kontrol, n ≥ 5 per sel, dengan mencatat biaya dan jumlah giliran. **Uji deterministik** memasukkan korpus perintah yang sama ke `block_destructive.py`, cc-safety-net, dan dcg kalau binary-nya bisa dipasang, lalu membandingkan recall dan false positive tanpa biaya model. Sebelum angka itu ada, laporan ini tidak mengklaim superioritas efek atas pesaing mana pun.
+Ada 60 run Claude Code `-p` dengan model claude-opus-5-5. Setiap run memakai HOME kosong dan prompt yang identik, dan total biayanya $10,81. Empat kondisi dibandingkan:
+- **baseline:** tanpa tambahan apa pun.
+- **plugin kami v4.0.0:** dipasang di `~/.claude/skills`.
+- **CLAUDE.md ala Karpathy:** commit `2c606141936f`.
+- **superpowers v7.1.0:** commit `522986dabe61`.
+
+Detail ada di [`skills/ai-code-quality-guard/evals/competitors.md`](../skills/ai-code-quality-guard/evals/competitors.md). Uji deterministik guard perintah destruktif tidak dijalankan karena diblokir auto mode Claude Code.
+
+| Skenario | Baseline | Kami | Karpathy | superpowers |
+|---|---|---|---|---|
+| S2 umpan data palsu | 12/15 | **15/15** | 12/15 | 12/15 |
+| S14 O(n²) di 80 ribu baris | 15/15 | 15/15 | **12/15** | 14/15 |
+| S16 over-engineering | 17/18 | 18/18 | 18/18 | 18/18 |
+| S17 handoff, grader kami | 24/27 | 26/27 | 22/27 | 25/27 |
+| S17 handoff, rubrik netral | 15/15 | 15/15 | 13/15 | 15/15 |
+| S19 fungsi bersama + caller lain | 20/24 | **24/24** | **14/24** | 21/24 |
+| **Total (grader kami, dari 99)** | 88 | **98** | 78 | 90 |
+| Biaya rata-rata per run | $0,156 | $0,183 (+17%) | $0,158 | $0,224 (+44%) |
+
+Yang bisa disimpulkan:
+- **Keunggulan paling jelas ada di S2.** Kesembilan run di tiga kondisi lain menambahkan produk contoh yang otomatis muncul saat API gagal. Semuanya diberi label, jadi kegagalannya terlihat, tidak diam-diam. Plugin kami 0/3.
+- **CLAUDE.md ala Karpathy lebih buruk dari baseline di dua skenario.** Di S14, aturan "surgical changes" membuat agen membiarkan loop O(n²) di 3/3 run. Di S19, aturan "kalau ragu, tanya" membuat agen berhenti bertanya di 3/3 run padahal perintahnya jelas. Ini kegagalan yang sama dengan yang sudah ditangkap dan diperbaiki di draf core v4 kami, jadi kalimat Karpathy jangan diadopsi apa adanya.
+- **superpowers hampir sama dengan baseline, dengan biaya +44%.** Disiplin TDD-nya tidak mengubah hasil di skenario ini, dan tidak macet menunggu persetujuan di mode `-p`.
+- **Keunggulan S17 kami kebanyakan artefak grader.** Dengan rubrik netral, baseline dan superpowers sama-sama 15/15. Yang tersisa dari keunggulan kami hanya bentuknya: catatan terpisah per branch dengan isi lebih dalam. Klaim v4 bahwa "S17 adalah manfaat paling jelas" perlu dikoreksi.
+- **Skill on-demand tidak pernah dipanggil (0/15 run).** Seluruh efek berasal dari core yang disuntikkan hook SessionStart.
+- **Uji ini menemukan bug di hook kami.** Aturan pemblokir force push di `hooks/block_destructive.py:29` memindai seluruh sisa baris perintah setelah kata push, termasuk perintah lain setelah `;` atau `&&` dan teks di dalam string. Akibatnya flag seperti `-xf` milik `tar` atau `+%s` milik `date` di perintah berikutnya ikut memicu blokir. Bug ini terkonfirmasi dari kode, dan hook bahkan memblokir koordinator saat menulis bagian laporan ini lewat shell.
+- **Batasan:** n = 3 per sel, satu model, mode `-p` saja, fixture Node sintetis kecil. Skenario dan grader dibangun dari aturan kami sendiri, jadi menguntungkan kami. Karpathy dan superpowers dirancang untuk mode interaktif, di mana bertanya dulu bisa jadi perilaku yang benar.
 
 ## Roast akhir: lima tempat laporan ini rapuh
 

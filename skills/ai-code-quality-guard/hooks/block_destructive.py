@@ -23,13 +23,16 @@ import shlex
 import sys
 
 # Whole-command regex rules: (pattern, reason). Case-insensitive.
+# Git flags are looked for only up to the end of the same command (`;`, `&`, `|`, newline). A bare `.*` would read
+# flags of the NEXT command (`git push origin x; tar -xf a` -> "-xf"; `date +%s` -> "+%s") and block safe work.
+SEG = r"[^;&|\n]*"
 RULES = [
     # --- git
-    (r"\bgit\s+(-\S+\s+)*reset\s+(.*\s)?--hard\b", "git reset --hard discards uncommitted work"),
-    (r"\bgit\s+(-\S+\s+)*push\b(?=.*(\s--force(?!-with-lease)\b|\s-[a-zA-Z]*f\b|\s\+\S+|\s--mirror\b|\s--delete\b|\s-d\b))",
+    (r"\bgit\s+(-\S+\s+)*reset\s+(" + SEG + r"\s)?--hard\b", "git reset --hard discards uncommitted work"),
+    (r"\bgit\s+(-\S+\s+)*push\b(?=" + SEG + r"(\s--force(?!-with-lease)\b|\s-[a-zA-Z]*f\b|\s\+\S+|\s--mirror\b|\s--delete\b|\s-d\b))",
      "force/mirror/delete push rewrites or removes shared history (use a normal push, or ask the human)"),
-    (r"\bgit\s+(-\S+\s+)*clean\b(?=.*\s-[a-zA-Z]*f)", "git clean -f permanently deletes untracked files"),
-    (r"\bgit\s+(-\S+\s+)*(checkout|restore)\s+(.*\s)?(--\s+)?[.*](\s|$|\")", "discards all uncommitted changes in the tree"),
+    (r"\bgit\s+(-\S+\s+)*clean\b(?=" + SEG + r"\s-[a-zA-Z]*f)", "git clean -f permanently deletes untracked files"),
+    (r"\bgit\s+(-\S+\s+)*(checkout|restore)\s+(" + SEG + r"\s)?(--\s+)?[.*](\s|$|\")", "discards all uncommitted changes in the tree"),
     (r"\bgit\s+(-\S+\s+)*stash\s+(clear|drop)\b", "drops stashed work permanently"),
     (r"\bgit\s+(-\S+\s+)*branch\s+(.*\s)?((?-i:-D)|--delete\s+--force|-d\s+-f)\b", "force-deletes a branch (unmerged work lost)"),
     (r"\bgit\s+(-\S+\s+)*(filter-branch|filter-repo)\b", "rewrites repository history"),
@@ -345,7 +348,10 @@ BAD = ["rm -rf /", "rm -rf ~", "rm -rf ~/", "rm -rf tests/patches/plan/ ~/", 'rm
        "git clean -fdx; Remove-Item -Recurse -Force node_modules",
        # cmd.exe
        "rd /s /q C:\\", "rmdir /s /q %USERPROFILE%", "del /s /q *.*", "cmd /c \"rd /s /q ..\\\"", "format c: /q",
-       "rd /s /q D:\\data", "vssadmin delete shadows /all", "reg delete HKLM\\Software\\X /f"]
+       "rd /s /q D:\\data", "vssadmin delete shadows /all", "reg delete HKLM\\Software\\X /f",
+       # destructive git inside a chain must still be caught after the same-command scoping fix
+       "npm test && git push --force origin main", "cd app; git push origin main -f", "git push origin main --force; echo ok",
+       "git clean -n; git clean -fd", "ls && git reset --hard origin/main", "git status | cat; git checkout -- ."]
 GOOD = ["rm -rf node_modules", "rm -rf ./dist build/", "rm -rf /tmp/qg-proj/build", "rm file.txt", "git status",
         "git push origin feature/x", "git push --force-with-lease origin feature/x", "git reset HEAD file.py",
         "git clean -n", "git checkout -- src/a.py", "psql -c 'DELETE FROM sessions WHERE expires_at < now()'",
@@ -353,7 +359,12 @@ GOOD = ["rm -rf node_modules", "rm -rf ./dist build/", "rm -rf /tmp/qg-proj/buil
         "echo 'drop tables are furniture'", "ls -la ~", "grep -r rm .", "npm test 2>&1 | tail -5",
         "Remove-Item -Recurse -Force node_modules", "Remove-Item -Recurse -Force .\\dist", "Remove-Item old.log",
         "rd /s /q build", "del /q *.log", "Get-ChildItem -Recurse", "dir /s", "pwsh -c 'Remove-Item -Recurse dist'",
-        "git branch -d merged-branch", "python -m pytest -q", "docker compose down", "Remove-Item -LiteralPath old-build -Recurse"]
+        "git branch -d merged-branch", "python -m pytest -q", "docker compose down", "Remove-Item -LiteralPath old-build -Recurse",
+        # flags of a LATER command must not count for git (false positives seen in the head-to-head eval)
+        "git push origin feature/x; tar -xf a.tar", "git push origin feature/x && date +%s",
+        "echo \"Bash(git push:*)\"; date +%s", "printf 'deny git push:*\\n' > rules.txt && tar -xzf x.tgz",
+        "git push origin feature/x | tee log.txt -a", "git clean -n; rm -f stale.lock",
+        "git reset HEAD a.py; echo --hard", "git restore src/a.py && ls ."]
 
 
 def self_test():

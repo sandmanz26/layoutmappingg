@@ -1,0 +1,24 @@
+# .github/workflows/ai-quality-guard.yml - tool-agnostic gate: works whoever (or whatever) wrote the code.
+# Adjust SKILL_PATH and the "Repo checks" step to your repo. Make this job required in branch protection.
+name: ai-quality-guard
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    env:
+      SKILL_PATH: .agents/skills/ai-code-quality-guard
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0 (pinned to a commit SHA; update with Dependabot/Renovate)
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the PR diff for AI red flags (HIGH fails the job)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 "$SKILL_PATH/scripts/scan_diff.py" "origin/$BASE_REF"
+      - name: Repo checks (replace with your real commands)
+        run: |
+          echo "e.g. npm ci && npm run lint && npm run typecheck && npm test"
+          echo "    uv sync --locked && uv run pytest -q    |    go vet ./... && go test ./...    |    dotnet test"

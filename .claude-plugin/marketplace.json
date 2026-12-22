@@ -1,0 +1,13 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "ai-quality-tools",
+  "owner": { "name": "sandmanz26" },
+  "description": "Team plugins for better AI-assisted development.",
+  "plugins": [
+    {
+      "name": "ai-code-quality-guard",
+      "source": "./skills/ai-code-quality-guard",
+      "description": "Always-on quality defaults + on-demand skill + destructive-command guard for AI coding agents, any language."
+    }
+  ]
+}

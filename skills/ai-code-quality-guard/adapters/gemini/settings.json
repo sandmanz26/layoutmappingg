@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "qg-block-destructive",
+            "command": "python3 .agents/skills/ai-code-quality-guard/hooks/block_destructive.py --tool gemini",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "qg-stop-gate",
+            "command": "python3 .agents/skills/ai-code-quality-guard/hooks/stop_quality_gate.py --tool gemini --test-cmd \"npm test --silent\"",
+            "timeout": 600000
+          }
+        ]
+      }
+    ]
+  }
+}
